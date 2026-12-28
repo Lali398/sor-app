@@ -1584,7 +1584,7 @@ table {
 }
 th,
 td {
-    padding: 13px clamp(8px, 0.9vw, 14px);
+    padding: 13px clamp(5px, 2vw - 20px, 14px);
     text-align: left;
 }
 th {
@@ -1595,7 +1595,7 @@ th {
 }
 td {
     border-bottom: 1px solid var(--line);
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word; /* az oszlop sosem keskenyebb a leghosszabb szónál */
 }
 tr:last-child td {
     border-bottom: 0;
@@ -1612,11 +1612,13 @@ tr.new {
 .cell-name {
     font: 800 17px/1.2 var(--big);
     min-width: 8em;
+    overflow-wrap: anywhere;
 }
 .cell-nowrap {
     white-space: nowrap;
 }
 .average-cell {
+    white-space: nowrap;
     font: 800 20px/1 var(--big);
 }
 .sortable {
@@ -1643,7 +1645,7 @@ tr.new {
 }
 .action-buttons-cell .icb {
     display: inline-grid;
-    width: 40px;
+    width: 36px;
     height: 40px;
 }
 .no-results {
