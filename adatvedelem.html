@@ -4,81 +4,95 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Adatvédelmi Tájékoztató - Sör És Ital alkalmazás</title>
+    <link rel="stylesheet" href="fonts/fonts.css">
     <style>
-        body { 
-            font-family: 'Poppins', sans-serif; 
-            line-height: 1.6; 
-            max-width: 800px; 
-            margin: 40px auto; 
-            padding: 20px; 
-            background-color: #121212; /* Sötét háttér */
-            color: #e0e0e0; /* Világos szöveg */
+        :root {
+            color-scheme: dark;
+            --bg: #24110a;
+            --box: #341a0f;
+            --line: #5a341f;
+            --text: #ffefd2;
+            --accent: #ffbf1f;
         }
-        h1, h2, h3 { 
-            color: #b39ddb; /* Pasztell lila */
+        :root[data-mode='light'] {
+            color-scheme: light;
+            --bg: #fff;
+            --box: #fff3d3;
+            --line: #ecd9ac;
+            --text: #26120a;
+            --accent: #2a3bff;
         }
-        h1 { 
-            border-bottom: 2px solid #7e57c2; 
-            padding-bottom: 10px; 
+        body {
+            margin: 0;
+            padding: max(4vw, 20px);
+            background: var(--bg);
+            color: var(--text);
+            font: 17px/1.65 Figtree, system-ui, sans-serif;
         }
-        .container { 
-            background-color: #1e1e24; 
-            padding: 30px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 15px rgba(0,0,0,0.5); 
-            border: 1px solid #333;
+        .container {
+            max-width: 720px;
+            margin: 0 auto;
         }
-        strong { 
-            color: #ffffff; 
+        h1,
+        h2,
+        h3 {
+            font-family: Gabarito, 'Trebuchet MS', sans-serif;
+            line-height: 1.15;
+            text-wrap: balance;
         }
-        ul { 
-            margin-bottom: 20px; 
+        h1 {
+            font-size: clamp(34px, 6vw, 52px);
+            letter-spacing: -0.02em;
         }
-        li { 
-            margin-bottom: 8px; 
+        h2 {
+            margin-top: 2em;
+            font-size: 28px;
+        }
+        h3 {
+            font-size: 20px;
+        }
+        li {
+            margin-bottom: 8px;
         }
         a {
-            color: #90caf9;
-            text-decoration: none;
+            color: var(--accent);
         }
-        a:hover {
-            text-decoration: underline;
-        }
-        .update-badge { 
-            background: #7e57c2; 
-            color: white; 
-            padding: 5px 10px; 
-            border-radius: 5px; 
-            font-size: 0.8rem; 
-            vertical-align: middle; 
+        .update-badge {
+            display: inline-block;
+            padding: 6px 14px;
+            border-radius: 16px;
+            background: var(--box);
+            font: 600 15px/1.3 Figtree, system-ui, sans-serif;
+            letter-spacing: 0;
+            vertical-align: middle;
         }
         code {
-            background-color: #2c2c2c;
-            padding: 2px 5px;
-            border-radius: 4px;
-            color: #ffcc80;
-            font-family: monospace;
+            padding: 2px 6px;
+            border-radius: 6px;
+            background: var(--box);
+            overflow-wrap: anywhere;
         }
         table.legal {
             width: 100%;
             border-collapse: collapse;
-            margin-bottom: 20px;
-            font-size: 0.9rem;
+            font-size: 15px;
         }
-        table.legal th, table.legal td {
-            border: 1px solid #333;
+        table.legal th,
+        table.legal td {
             padding: 10px;
+            border: 1px solid var(--line);
             text-align: left;
             vertical-align: top;
+            overflow-wrap: anywhere;
         }
         table.legal th {
-            background-color: #2a2a33;
-            color: #b39ddb;
-        }
-        table.legal td {
-            color: #e0e0e0;
+            background: var(--box);
         }
     </style>
+    <script>
+        // Ugyanaz a megjelenés, mint az appban (alapból sötét)
+        if (localStorage.getItem('sorapp-mode') === 'light') document.documentElement.dataset.mode = 'light';
+    </script>
 </head>
 <body>
     <div class="container">
@@ -243,9 +257,9 @@
             <li><code>public_profile_optin_EMAIL</code>: A publikus profil és toplista-megjelenés be/ki állapota (hozzájárulás).</li>
             <li><code>seen_leaderboard_announce_EMAIL</code>: A Toplista funkciót bemutató egyszeri értesítés megjelenítésének ténye.</li>
             <li><code>headerCollapsedPreference</code>: A fejléc megjelenítési állapota (nyitva/csukva).</li>
-            <li><code>preferredViewMode</code>: Megjelenítési mód (Kártyák vagy Táblázat).</li>
+            <li><code>preferredViewMode</code>: Megjelenítési mód (Kártyák, Lista vagy Táblázat).</li>
             <li><code>preferredListLimit</code>: A listában egyszerre megjelenített elemek számának preferenciája.</li>
-            <li><code>userTheme</code>: A kiválasztott megjelenési téma (szín/megjelenés) beállítása.</li>
+            <li><code>sorapp-mode</code>: A választott megjelenés (világos vagy sötét).</li>
             <li><code>fabHotkeys</code>: A gyorsműveleti (lebegő) gomb megjelenítési preferenciája.</li>
             <li><code>policy_accepted_2025_google_login</code>: Annak jelzése, hogy Ön az ÁSZF/Adatvédelmi Tájékoztató adott verzióját elfogadta (az ismételt értesítés elkerülésére).</li>
             <li><code>cookieConsentSeen</code>: Süti tájékoztató elfogadásának ténye.</li>
