@@ -1,5 +1,5 @@
 /**
- * 🗝️ "A Pince Titka" – Titkos Easter Egg Rendszer
+ * "A Pince Titka" – rejtett feladatlánc
  * 10 lépéses lánc az Eredmények tab-tól a végső unlock-ig
  */
 (function () {
@@ -12,23 +12,23 @@
 
   const HINTS = [
     // [0] step 1 lépés után megjelenik
-    'Minden nagy utazás egy első kortyal kezdődik... melyik volt a tied? 🍺',
+    'Minden nagy utazás egy első kortyal kezdődik... melyik volt a tied?',
     // [1] step 2 után
-    'Az idő megáll egy pillanatra... de te messzebbre jutottál. Mi volt a csúcsod? ⭐',
+    'Az idő megáll egy pillanatra... de te messzebbre jutottál. Mi volt a csúcsod?',
     // [2] step 3 után
-    'Az arany megvan. De a mélység is tanít... mi volt a legnagyobb csalódásod? 💀',
+    'Az arany megvan. De a mélység is tanít... mi volt a legnagyobb csalódásod?',
     // [3] step 4 után
-    'Végletek közt az egyensúly... hol látod magad egészben? 🕷️',
+    'Végletek közt az egyensúly... hol látod magad egészben?',
     // [4] step 5 után
-    'Az érzékeid feltérképezve. De mikor vagy a legszenvedélyesebb? 📅',
+    'Az érzékeid feltérképezve. De mikor vagy a legszenvedélyesebb?',
     // [5] step 6 után
-    'Az idő kerekét nem lehet visszaforgatni... bízd a véletlenre! 🎲',
+    'Az idő kerekét nem lehet visszaforgatni... bízd a véletlenre!',
     // [6] step 7 után
-    'A véletlen szólt. Most te szólj... ajánlj valamit a közösségnek! 📢',
+    'A véletlen szólt. Most te szólj... ajánlj valamit a közösségnek!',
     // [7] step 8 után
-    'Az ajánlásod megvan. Van még egy üzeneted... küldj egyet a jövőnek! 💡',
+    'Az ajánlásod megvan. Van még egy üzeneted... küldj egyet a jövőnek!',
     // [8] step 9 után
-    'A dicsőség örök. Már csak egy titkot őrzöl... nézz a tükörbe! 👤',
+    'A dicsőség örök. Már csak egy titkot őrzöl... nézz a tükörbe!',
   ];
 
   /* ─────────────────── ÁLLAPOT ─────────────────── */
@@ -52,6 +52,9 @@
     }
   }
 
+  // A titkos kupak: zárva kérdőjel, a végén "Pince" felirat
+  const eggCap = (unlocked) => SorUi.cap(unlocked ? 'Pince' : '?', { unlocked, progress: getStep() / 10, color: '#8fa0ff' });
+
   /* ─────────────────── TOAST ÜZENET ─────────────────── */
   function showEggToast(msg) {
     let old = document.getElementById('pinceToast');
@@ -59,24 +62,11 @@
 
     const t = document.createElement('div');
     t.id = 'pinceToast';
-    t.innerHTML = `<span style="font-size:1.3rem;margin-right:10px;">🗝️</span><span>${msg}</span>`;
-    Object.assign(t.style, {
-      position: 'fixed', bottom: '100px', left: '50%', transform: 'translateX(-50%) translateY(30px)',
-      background: 'linear-gradient(135deg,#2c003e,#1a0030)', border: '1px solid #8a73ff',
-      color: '#fff', padding: '14px 22px', borderRadius: '14px', zIndex: '99999',
-      maxWidth: '90vw', boxShadow: '0 8px 30px rgba(138,115,255,0.4)',
-      display: 'flex', alignItems: 'center', fontFamily: 'Poppins,sans-serif',
-      fontSize: '0.92rem', opacity: '0', transition: 'all 0.4s ease',
-      backdropFilter: 'blur(10px)'
-    });
-    document.body.appendChild(t);
-    requestAnimationFrame(() => {
-      t.style.opacity = '1';
-      t.style.transform = 'translateX(-50%) translateY(0)';
-    });
+    t.className = 'toast';
+    t.innerHTML = `${eggCap(true)}<span>${msg}</span>`;
+    document.getElementById('toasts').append(t);
     setTimeout(() => {
-      t.style.opacity = '0';
-      t.style.transform = 'translateX(-50%) translateY(30px)';
+      t.classList.add('hiding');
       setTimeout(() => t.remove(), 500);
     }, 6000);
   }
@@ -89,7 +79,7 @@
     if (typeof confetti === 'function') {
       const burst = (origin) => confetti({
         particleCount: 150, spread: 100, origin,
-        colors: ['#8a73ff','#ffd700','#ff6384','#00b09b','#fff']
+        colors: ['#ffbf1f', '#ff7a5c', '#8fa0ff', '#ffefd2']
       });
       burst({ y: 0.7, x: 0.3 });
       setTimeout(() => burst({ y: 0.5, x: 0.7 }), 300);
@@ -136,23 +126,14 @@
 
     const m = document.createElement('div');
     m.id = 'pinceModal';
-    m.style.cssText = 'position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,0.85);display:flex;align-items:center;justify-content:center;backdrop-filter:blur(6px);';
+    m.className = 'modal-overlay active';
     m.innerHTML = `
-      <div style="background:linear-gradient(135deg,#1a0030,#0d001a);border:2px solid #ffd700;border-radius:20px;padding:40px 30px;max-width:420px;width:90%;text-align:center;box-shadow:0 0 60px rgba(255,215,0,0.3);animation:pincePopIn 0.5s cubic-bezier(0.175,0.885,0.32,1.275) both;font-family:Poppins,sans-serif;color:#fff;">
-        <div style="font-size:4rem;margin-bottom:10px;animation:pinceSpin 1s ease-out;">🗝️</div>
-        <h2 style="color:#ffd700;font-size:1.6rem;margin:0 0 8px;">Rejtvény</h2>
-        <p style="color:#a29bfe;font-size:0.9rem;margin:0 0 20px;">Titkos achievement kinyitva!</p>
-        <p style="color:#e0e0e0;font-size:0.88rem;line-height:1.6;margin-bottom:25px;">
-          Megcsináltad az összes rejtélyt. <strong>Gratulálunk</strong>. 🏆
-        </p>
-        <button onclick="document.getElementById('pinceModal').remove()" style="background:linear-gradient(135deg,#ffd700,#f39c12);color:#000;font-weight:800;border:none;padding:12px 30px;border-radius:12px;font-size:1rem;cursor:pointer;font-family:Poppins,sans-serif;">
-          ✨ Köszönöm, büszke vagyok!
-        </button>
+      <div class="modal-content small center">
+        <div class="egg-cap">${eggCap(true)}</div>
+        <h2>Megfejtetted a Pince Titkát!</h2>
+        <p>Végigjártad mind a tíz lépést, a titkos kupak a tiéd. Gratulálunk!</p>
+        <button type="button" class="btn" onclick="document.getElementById('pinceModal').remove()">Köszönöm!</button>
       </div>
-      <style>
-        @keyframes pincePopIn { from{opacity:0;transform:scale(0.5)} to{opacity:1;transform:scale(1)} }
-        @keyframes pinceSpin  { from{transform:rotate(-360deg)} to{transform:rotate(0)} }
-      </style>
     `;
     document.body.appendChild(m);
     m.addEventListener('click', (e) => { if (e.target === m) m.remove(); });
@@ -167,40 +148,20 @@
     if (grid.querySelector(`[data-egg-card="1"]`)) return; // már benne van
 
     const done = isDone();
-    const card = document.createElement('div');
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = `achi-card ${done ? 'unlocked' : ''}`;
     card.setAttribute('data-egg-card', '1');
-    card.style.cssText = `
-      background: ${done ? 'linear-gradient(135deg,#1a0030,#2c0050)' : 'linear-gradient(135deg,#0d0d0d,#1a1a1a)'};
-      border: 2px solid ${done ? '#ffd700' : '#444'};
-      border-radius: 15px; padding: 18px; cursor: pointer;
-      transition: all 0.3s; position: relative; overflow: hidden;
-      box-shadow: ${done ? '0 0 20px rgba(255,215,0,0.3)' : 'none'};
-    `;
     card.innerHTML = done
-      ? `<div style="font-size:2.2rem;text-align:center;margin-bottom:8px;">🗝️</div>
-         <div style="font-weight:700;text-align:center;color:#ffd700;font-size:0.95rem;">A Pince Titka</div>
-         <div style="font-size:0.78rem;color:#aaa;text-align:center;margin-top:5px;">Végigjártad a pince titkát</div>
-         <div style="font-size:0.7rem;color:#ffd700;text-align:center;margin-top:4px;">🏆 KINYITVA</div>`
-      : `<div style="font-size:2.2rem;text-align:center;margin-bottom:8px;filter:grayscale(1) brightness(0.4);">🔒</div>
-         <div style="font-weight:700;text-align:center;color:#555;font-size:0.95rem;">????</div>
-         <div style="font-size:0.78rem;color:#333;text-align:center;margin-top:5px;">Titok rejtezik itt...</div>
-         <div style="font-size:0.7rem;color:#444;text-align:center;margin-top:4px;">Fedezd fel a pincét!</div>`;
+      ? `<span class="achi-flip">${eggCap(true)}</span>A Pince Titka<small>Megvan</small>`
+      : `<span class="achi-flip">${eggCap(false)}</span>Titok rejtőzik itt<small>Fedezd fel a pincét!</small>`;
 
     card.addEventListener('click', () => {
       if (isDone()) {
-        showEggToast('Már teljesítetted a Pince Titkát! 🗝️');
+        showEggToast('A Pince Titkát már megfejtetted!');
         return;
       }
       tryAdvance(1);
-    });
-
-    card.addEventListener('mouseenter', () => {
-      card.style.transform = 'translateY(-3px)';
-      if (!isDone()) card.style.border = '2px solid #8a73ff';
-    });
-    card.addEventListener('mouseleave', () => {
-      card.style.transform = '';
-      if (!isDone()) card.style.border = '2px solid #444';
     });
 
     // Mindig az első helyre kerül a gridben
@@ -321,26 +282,13 @@
 
       const card = document.createElement('div');
       card.id = 'eggAvatarCard';
-      card.style.cssText = 'display:flex;align-items:center;gap:18px;background:rgba(255,255,255,0.05);border-radius:16px;padding:20px 25px;margin-bottom:25px;border:1px solid rgba(255,255,255,0.1);';
+      card.className = 'egg-account';
       card.innerHTML = `
-        <div id="eggAvatarBubble" style="width:64px;height:64px;border-radius:50%;background:linear-gradient(135deg,#8a73ff,#6c5ce7);display:flex;align-items:center;justify-content:center;font-size:1.5rem;font-weight:800;color:#fff;cursor:pointer;flex-shrink:0;box-shadow:0 4px 15px rgba(138,115,255,0.4);transition:transform 0.2s,box-shadow 0.2s;user-select:none;" title="🗝️ Nézz a tükörbe...">
-          ${initials}
-        </div>
-        <div>
-          <div style="font-size:1rem;font-weight:600;color:#fff;">${escapeHtmlLocal(name)}</div>
-          <div style="font-size:0.82rem;color:#aaa;">${escapeHtmlLocal(email)}</div>
-        </div>
+        <button type="button" class="avatar" id="eggAvatarBubble" title="Nézz a tükörbe...">${escapeHtmlLocal(initials)}</button>
+        <div><b>${escapeHtmlLocal(name)}</b><span>${escapeHtmlLocal(email)}</span></div>
       `;
 
       const bubble = card.querySelector('#eggAvatarBubble');
-      bubble.addEventListener('mouseenter', () => {
-        bubble.style.transform = 'scale(1.1)';
-        bubble.style.boxShadow = '0 6px 25px rgba(138,115,255,0.6)';
-      });
-      bubble.addEventListener('mouseleave', () => {
-        bubble.style.transform = '';
-        bubble.style.boxShadow = '0 4px 15px rgba(138,115,255,0.4)';
-      });
       bubble.addEventListener('click', () => tryAdvance(10));
 
       // Első gyerekként szúrjuk be a section-ba
@@ -433,7 +381,7 @@
       injectAvatarIntoAccount();
     }).observe(document.body, { childList: true, subtree: true });
 
-    console.log('🗝️ A te titkod – Easter egg aktív. Haladás:', getStep(), '/ 10');
+    console.log('A te titkod – Easter egg aktív. Haladás:', getStep(), '/ 10');
   }
 
   // DOM kész után indul
