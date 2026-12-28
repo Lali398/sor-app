@@ -2,14 +2,14 @@
    SÖRPONG – a meccs képernyője (window.PongMatch)
    Teljes képernyős réteg az app fölött: beállítás → sorsolás → meccs → győzelem → statisztika.
    Az asztal végig ugyanaz az elem, csak a változás kerül rá, ezért meccs közben semmi nem villan és nem ugrik el.
-   A szabályok a pong-core.js-ben, a mentés a pong-data.js-ben van.
+   A szabályok a beerpong-core.js-ben, a mentés a beerpong-data.js-ben van.
    ============================================================ */
 window.PongMatch = (() => {
     'use strict';
 
     const P = PongCore;
     const D = PongData;
-    const { icon, burst, cap, prefersCalm } = SorUi;
+    const { icon, burst, cap, glass, prefersCalm } = SorUi;
     const { faceOf, notify } = D;
     const root = document.getElementById('pong');
     const $ = (selector, host = root) => host.querySelector(selector);
@@ -95,7 +95,7 @@ window.PongMatch = (() => {
             <h3>Új meccs</h3><p>Add meg a poharakat, a csapatok méretét és hogy ki játszik. A csapatokat az app sorsolja ki, a nevüket utána átírhatjátok.</p>
             <h3>Találat</h3><p>Koppints az eltalált pohárra, aztán a dobó nevére. Fordítva is jó: előbb a dobó, aztán a pohár.</p>
             <h3>Mellé</h3><p>„Csak a találatot” módban nem kell benyomni. A sorrendből és az eltelt időből az app kiszámolja, hány mellé volt, a „−” és a „+” gombbal javíthatod. „Minden dobást” módban a Mellé gombot vagy az asztal üres részét nyomd.</p>
-            <h3>Egy dobás ideje</h3><p>Ebből számol az app. A korábbi meccseitekből méri, de két dobás között is átállíthatod.</p>
+            <h3>Egy dobás ideje</h3><p>A lenti pohár mutatja, mennyi van hátra a dobásból. Ha kiürül, az app mellének veszi, és jön a következő dobó. Az időt a korábbi meccseitekből méri, de két dobás között is átállíthatod.</p>
             <h3>Pattintott</h3><p>Kapcsold be a találat előtt, és két pohár esik ki. A másodikat az app választja, de másikra is koppinthatsz. Ha nem játsszátok, a beállításoknál kikapcsolhatod.</p>
             <h3>Ki jön?</h3><p>A két csapat felváltva dob, csapaton belül körben mentek. Ha valaki soron kívül dob, koppints rá.</p>
             <h3>Szünet és kilépés</h3><p>Szünetben az óra is áll. Kilépéskor félreteheted a meccset, és onnan folytatod, ahol abbamaradt. A Vissza az utolsó találatot törli.</p>
@@ -258,7 +258,10 @@ window.PongMatch = (() => {
         });
     }
 
-    const seatHtml = (name) => `<span>${faceOf(name)}</span><b>${escapeHtml(name)}</b>`;
+    // A gyűrű a dobó arca körül a dobásidővel együtt fogy
+    const RING =
+        '<svg class="pg-ring" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="45"/><circle class="left" cx="50" cy="50" r="45" pathLength="1"/></svg>';
+    const seatHtml = (name) => `<span>${faceOf(name)}${RING}</span><b>${escapeHtml(name)}</b>`;
 
     // A két csapat a két végén: beállításnál üres helyek, utána a játékosok
     function renderSeats() {
@@ -284,6 +287,7 @@ window.PongMatch = (() => {
         if (phase === 'stats') return; // ott nincs asztal
         const isPlaying = phase === 'live' && !isWaitingForFirst();
         const next = isPlaying ? shooter || currentThrower() : null;
+        root.classList.toggle('timed', isPlaying && game.mode === 'hits');
         const canHit = (team) => isPlaying && isRunning() && !(game.mode === 'all' && next.team === team);
         $$('.pg-cup').forEach((el) => {
             const [team, cup] = [Number(el.dataset.team), Number(el.dataset.cup)];
@@ -795,13 +799,16 @@ window.PongMatch = (() => {
                     <p class="pg-hint">Találatnál koppints a pohárra. Eddig ${game.throws.length} dobás volt.</p>`;
             }
             return `
-                <div class="pg-line"><h3>${shooter ? `${escapeHtml(shooter.player)} melyiket találta el?` : 'Koppints a pohárra, ha találtak'}</h3>${bounceChip()}</div>
-                <div class="pg-line">
-                    <p class="pg-hint pg-tally" aria-live="off"></p>
-                    <div class="pg-pace" role="group" aria-label="Egy dobás ideje">
-                        <button type="button" data-pong="pace-step" data-value="-1" aria-label="Egy másodperccel kevesebb">−</button>
-                        <p><b class="pg-seconds"></b><small>egy dobás</small></p>
-                        <button type="button" data-pong="pace-step" data-value="1" aria-label="Egy másodperccel több">+</button>
+                <div class="pg-timer">
+                    <div class="pg-glass" aria-hidden="true">${glass(0, 'Lager')}<b class="num"></b></div>
+                    <div class="pg-line"><h3></h3>${bounceChip()}</div>
+                    <div class="pg-line">
+                        <p class="pg-hint pg-tally" aria-live="off"></p>
+                        <div class="pg-pace" role="group" aria-label="Egy dobás ideje">
+                            <button type="button" data-pong="pace-step" data-value="-1" aria-label="Egy másodperccel kevesebb">−</button>
+                            <p><b class="pg-seconds"></b><small>egy dobás</small></p>
+                            <button type="button" data-pong="pace-step" data-value="1" aria-label="Egy másodperccel több">+</button>
+                        </div>
                     </div>
                 </div>
                 ${lastHitHtml(P.lastGuess(game))}`;
@@ -832,7 +839,7 @@ window.PongMatch = (() => {
 
     // Az utolsó találat, és hogy hány mellé volt előtte
     function lastHitHtml(guess) {
-        if (!guess) return '';
+        if (!guess) return '<div class="pg-last"><p>Ha valaki talált, koppints a pohárra.</p></div>';
         const { player, misses, less, more } = guess;
         const stepButton = (value, sign) =>
             `<button type="button" data-pong="guess" data-value="${value ?? ''}" ${value === null ? 'disabled' : ''} aria-label="${value === null ? 'Nem javítható' : `Inkább ${value} mellé`}">${value === null ? sign : `${sign}${Math.abs(value - misses)}`}</button>`;
@@ -848,18 +855,42 @@ window.PongMatch = (() => {
         updateTally();
     }
 
-    // Két találat között: mennyi mellét feltételez az app, és mekkora dobásidővel számol
-    function updateTally() {
+    // Két találat között: ki dob, mennyi ideje van még, és eddig hány mellét feltételez az app.
+    // isTick: magától telt le az idő, nem a beállítás változott
+    function updateTally(isTick = false) {
         const el = $('.pg-tally');
         if (!el) return;
+        const { left, level, isFilling } = P.countdown(sinceLast(), currentPace());
         $('.pg-pace .pg-seconds').textContent = `${currentPace()} mp`;
+        root.style.setProperty('--level', level.toFixed(3));
+        root.classList.toggle('pours', isFilling);
+        showSeconds(Math.ceil(left));
+
         const misses = missesSoFar();
+        const isNewMiss = misses === Number(el.dataset.count) + 1;
         if (el.dataset.count === String(misses)) return;
         el.dataset.count = misses;
-        el.innerHTML = misses
-            ? `<span>kb. ${misses} mellé azóta</span>${'<i></i>'.repeat(Math.min(misses, 8))}`
-            : '<span>A melléket nem kell benyomni.</span>';
+        const { shooter } = state;
+        const text = misses ? `kb. ${misses} mellé` : 'nincs mellé';
+        $('.pg-timer h3').textContent = `${(shooter || currentThrower()).player} dob`;
+        el.innerHTML = `<span>${shooter ? 'Melyiket találta el?' : text}</span>${'<i></i>'.repeat(Math.min(misses, 8))}`;
         syncTable();
+        if (isTick && isNewMiss && !shooter && !dialog.classList.contains('active')) {
+            const last = P.take(state.game, misses).at(-1);
+            showMiss(last.player, 1 - last.team);
+        }
+    }
+
+    // Az utolsó három másodpercnél a szám ugrik egyet, az arc pedig lüktet
+    function showSeconds(seconds) {
+        const number = $('.pg-glass .num');
+        const isSoon = seconds <= Math.min(3, currentPace() / 2);
+        root.classList.toggle('soon', isSoon);
+        if (number.textContent === String(seconds)) return;
+        number.textContent = seconds;
+        if (isSoon && !prefersCalm()) {
+            number.animate([{ transform: 'scale(1.7)' }, { transform: 'none' }], { duration: 420, easing: 'ease-out' });
+        }
     }
 
     function renderTop() {
@@ -1296,7 +1327,7 @@ window.PongMatch = (() => {
     setInterval(() => {
         if (root.hidden || state.phase !== 'live' || !isRunning()) return;
         $('.pg-clock').textContent = clockText(P.clockTime(state.clock));
-        updateTally();
+        updateTally(true);
     }, 250);
 
     document.addEventListener('visibilitychange', () => {
