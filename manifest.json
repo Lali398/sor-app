@@ -5,8 +5,8 @@
   "start_url": "/",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
-  "background_color": "#1f005c",
-  "theme_color": "#8a73ff",
+  "background_color": "#24110a",
+  "theme_color": "#54230e",
   "orientation": "portrait",
   "id": "/",
   "icons": [
@@ -52,4 +52,3 @@
     }
   ]
 }
-
