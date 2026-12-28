@@ -607,7 +607,7 @@
                                 <option value="avg:desc">Legjobb elöl</option>
                                 <option value="avg:asc">Leggyengébb elöl</option>
                                 <option value="drinkName:asc">Név szerint</option>
-                                <option value="category:asc">Kategória szerint</option>
+                                <option value="styleName:asc">Típus szerint</option>
                                 <option value="drinkPercentage:desc">Legerősebb elöl</option>
                                 <option value="custom" hidden>Oszlop szerint</option>
                             </select>
@@ -631,8 +631,8 @@
                                         <th class="sortable" data-sort="drinkName" data-type="string">
                                             Név <span class="sort-arrow"></span>
                                         </th>
-                                        <th class="sortable" data-sort="category" data-type="string">
-                                            Kategória <span class="sort-arrow"></span>
+                                        <th class="sortable" data-sort="styleName" data-type="string">
+                                            Típus <span class="sort-arrow"></span>
                                         </th>
                                         <th class="sortable" data-sort="type" data-type="string">
                                             Jelleg <span class="sort-arrow"></span>
@@ -849,6 +849,21 @@
                                 </section>
                                 <section class="panel fact"><span>Legszebb</span><b id="statBestLook">-</b></section>
                                 <section class="panel fact"><span>Legfinomabb</span><b id="statBestTaste">-</b></section>
+                                <section class="panel">
+                                    <h3>Melyik íz viszi feljebb a pontot?</h3>
+                                    <p id="statTastesInfo"></p>
+                                    <div id="statTastes"></div>
+                                </section>
+                                <section class="panel">
+                                    <h3>Ízjegyek a legjobb italaidban</h3>
+                                    <p id="statAromasInfo"></p>
+                                    <div class="tags" id="statAromas"></div>
+                                </section>
+                                <section class="panel wide">
+                                    <h3>Toplista típusonként</h3>
+                                    <select class="fld" id="statTopSelect" aria-label="Típus"></select>
+                                    <ol class="top-list" id="statTopList"></ol>
+                                </section>
                             </div>
                         </div>
                         <div id="stats-sub-consumption" class="stats-sub-pane">
@@ -1626,33 +1641,9 @@
                             />
                         </div>
                     </div>
-                    <div class="input-group">
-                        <label for="beerType">Típus</label
-                        ><input class="fld" type="text" id="beerType" placeholder="Pl. IPA, vagy válassz lent" required />
-                    </div>
-                    <div class="chips chip-row" data-fill="beerType">
-                        <button type="button" class="chip" data-value="Lager">Lager</button
-                        ><button type="button" class="chip" data-value="IPA">IPA</button
-                        ><button type="button" class="chip" data-value="Búza">Búza</button
-                        ><button type="button" class="chip" data-value="Stout">Stout</button
-                        ><button type="button" class="chip" data-value="Ale">Ale</button
-                        ><button type="button" class="chip" data-value="Gyümölcsös">Gyümölcsös</button>
-                    </div>
-
-                    <div class="scores">
-                        <div class="score-row">
-                            <label for="beerLook">Külalak</label
-                            ><input type="number" id="beerLook" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="beerSmell">Illat</label
-                            ><input type="number" id="beerSmell" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="beerTaste">Íz</label
-                            ><input type="number" id="beerTaste" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                    </div>
+                    <input type="hidden" id="beerType" />
+                    <div class="type-pick" data-part="type"></div>
+                    <div class="rate-scores" data-part="scores"></div>
                     <div class="input-group">
                         <label for="beerLocation">Főzési hely vagy gyártó</label
                         ><input class="fld" type="text" id="beerLocation" placeholder="Pl. Kőbánya" required />
@@ -1684,40 +1675,8 @@
                         <label for="drinkName">Név</label
                         ><input class="fld" type="text" id="drinkName" placeholder="Pl. Gin tonik" required />
                     </div>
-                    <div class="input-group chip-select">
-                        <span class="field-label">Kategória</span
-                        ><select id="drinkCategory" class="sr-only" required aria-label="Kategória">
-                            <option value="" disabled selected>Válassz</option>
-                            <option value="Koktél">Koktél</option>
-                            <option value="Bor">Bor</option>
-                            <option value="Pezsgő">Pezsgő</option>
-                            <option value="Pálinka">Pálinka</option>
-                            <option value="Whisky">Whisky</option>
-                            <option value="Gin">Gin</option>
-                            <option value="Vodka">Vodka</option>
-                            <option value="Rum">Rum</option>
-                            <option value="Likőr">Likőr</option>
-                            <option value="Vermut">Vermut</option>
-                            <option value="Üdítő">Üdítő</option>
-                            <option value="Energia ital">Energia ital</option>
-                            <option value="Egyéb">Egyéb</option>
-                        </select>
-                        <div class="chips chip-row" data-fill="drinkCategory">
-                            <button type="button" class="chip" data-value="Koktél">Koktél</button
-                            ><button type="button" class="chip" data-value="Bor">Bor</button
-                            ><button type="button" class="chip" data-value="Pezsgő">Pezsgő</button
-                            ><button type="button" class="chip" data-value="Pálinka">Pálinka</button
-                            ><button type="button" class="chip" data-value="Whisky">Whisky</button
-                            ><button type="button" class="chip" data-value="Gin">Gin</button
-                            ><button type="button" class="chip" data-value="Vodka">Vodka</button
-                            ><button type="button" class="chip" data-value="Rum">Rum</button
-                            ><button type="button" class="chip" data-value="Likőr">Likőr</button
-                            ><button type="button" class="chip" data-value="Vermut">Vermut</button
-                            ><button type="button" class="chip" data-value="Üdítő">Üdítő</button
-                            ><button type="button" class="chip" data-value="Energia ital">Energia ital</button
-                            ><button type="button" class="chip" data-value="Egyéb">Egyéb</button>
-                        </div>
-                    </div>
+                    <input type="hidden" id="drinkCategory" />
+                    <div class="type-pick" data-part="type"></div>
                     <div class="f2">
                         <div class="input-group">
                             <label for="drinkType">Jelleg</label
@@ -1740,20 +1699,7 @@
                             />
                         </div>
                     </div>
-                    <div class="scores">
-                        <div class="score-row">
-                            <label for="drinkLook">Külalak</label
-                            ><input type="number" id="drinkLook" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="drinkSmell">Illat</label
-                            ><input type="number" id="drinkSmell" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="drinkTaste">Íz</label
-                            ><input type="number" id="drinkTaste" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                    </div>
+                    <div class="rate-scores" data-part="scores"></div>
                     <div class="input-group">
                         <label for="drinkLocation">Hely vagy származás</label
                         ><input class="fld" type="text" id="drinkLocation" placeholder="Pl. Magyarország" required />
@@ -1802,33 +1748,9 @@
                             />
                         </div>
                     </div>
-                    <div class="input-group">
-                        <label for="editBeerType">Típus</label
-                        ><input class="fld" type="text" id="editBeerType" placeholder="Pl. IPA, vagy válassz lent" required />
-                    </div>
-                    <div class="chips chip-row" data-fill="editBeerType">
-                        <button type="button" class="chip" data-value="Lager">Lager</button
-                        ><button type="button" class="chip" data-value="IPA">IPA</button
-                        ><button type="button" class="chip" data-value="Búza">Búza</button
-                        ><button type="button" class="chip" data-value="Stout">Stout</button
-                        ><button type="button" class="chip" data-value="Ale">Ale</button
-                        ><button type="button" class="chip" data-value="Gyümölcsös">Gyümölcsös</button>
-                    </div>
-
-                    <div class="scores">
-                        <div class="score-row">
-                            <label for="editBeerLook">Külalak</label
-                            ><input type="number" id="editBeerLook" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="editBeerSmell">Illat</label
-                            ><input type="number" id="editBeerSmell" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="editBeerTaste">Íz</label
-                            ><input type="number" id="editBeerTaste" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                    </div>
+                    <input type="hidden" id="editBeerType" />
+                    <div class="type-pick" data-part="type"></div>
+                    <div class="rate-scores" data-part="scores"></div>
                     <div class="input-group">
                         <label for="editBeerLocation">Főzési hely vagy gyártó</label
                         ><input class="fld" type="text" id="editBeerLocation" placeholder="Pl. Kőbánya" required />
@@ -1861,40 +1783,8 @@
                         <label for="editDrinkName">Név</label
                         ><input class="fld" type="text" id="editDrinkName" placeholder="Pl. Gin tonik" required />
                     </div>
-                    <div class="input-group chip-select">
-                        <span class="field-label">Kategória</span
-                        ><select id="editDrinkCategory" class="sr-only" required aria-label="Kategória">
-                            <option value="" disabled selected>Válassz</option>
-                            <option value="Koktél">Koktél</option>
-                            <option value="Bor">Bor</option>
-                            <option value="Pezsgő">Pezsgő</option>
-                            <option value="Pálinka">Pálinka</option>
-                            <option value="Whisky">Whisky</option>
-                            <option value="Gin">Gin</option>
-                            <option value="Vodka">Vodka</option>
-                            <option value="Rum">Rum</option>
-                            <option value="Likőr">Likőr</option>
-                            <option value="Vermut">Vermut</option>
-                            <option value="Üdítő">Üdítő</option>
-                            <option value="Energia ital">Energia ital</option>
-                            <option value="Egyéb">Egyéb</option>
-                        </select>
-                        <div class="chips chip-row" data-fill="editDrinkCategory">
-                            <button type="button" class="chip" data-value="Koktél">Koktél</button
-                            ><button type="button" class="chip" data-value="Bor">Bor</button
-                            ><button type="button" class="chip" data-value="Pezsgő">Pezsgő</button
-                            ><button type="button" class="chip" data-value="Pálinka">Pálinka</button
-                            ><button type="button" class="chip" data-value="Whisky">Whisky</button
-                            ><button type="button" class="chip" data-value="Gin">Gin</button
-                            ><button type="button" class="chip" data-value="Vodka">Vodka</button
-                            ><button type="button" class="chip" data-value="Rum">Rum</button
-                            ><button type="button" class="chip" data-value="Likőr">Likőr</button
-                            ><button type="button" class="chip" data-value="Vermut">Vermut</button
-                            ><button type="button" class="chip" data-value="Üdítő">Üdítő</button
-                            ><button type="button" class="chip" data-value="Energia ital">Energia ital</button
-                            ><button type="button" class="chip" data-value="Egyéb">Egyéb</button>
-                        </div>
-                    </div>
+                    <input type="hidden" id="editDrinkCategory" />
+                    <div class="type-pick" data-part="type"></div>
                     <div class="f2">
                         <div class="input-group">
                             <label for="editDrinkType">Jelleg</label
@@ -1917,20 +1807,7 @@
                             />
                         </div>
                     </div>
-                    <div class="scores">
-                        <div class="score-row">
-                            <label for="editDrinkLook">Külalak</label
-                            ><input type="number" id="editDrinkLook" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="editDrinkSmell">Illat</label
-                            ><input type="number" id="editDrinkSmell" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                        <div class="score-row">
-                            <label for="editDrinkTaste">Íz</label
-                            ><input type="number" id="editDrinkTaste" min="0" max="10" step="0.1" value="7" inputmode="decimal" required />
-                        </div>
-                    </div>
+                    <div class="rate-scores" data-part="scores"></div>
                     <div class="input-group">
                         <label for="editDrinkLocation">Hely vagy származás</label
                         ><input class="fld" type="text" id="editDrinkLocation" placeholder="Pl. Magyarország" required />
@@ -1973,23 +1850,11 @@
                             <dd id="viewBeerDate"></dd>
                         </div>
                     </dl>
-                    <div>
-                        <div class="hb">
-                            <span>Külalak</span>
-                            <div class="tube"><i id="viewBeerLookBar"></i></div>
-                            <b id="viewBeerLook">0</b>
-                        </div>
-                        <div class="hb">
-                            <span>Illat</span>
-                            <div class="tube"><i id="viewBeerSmellBar"></i></div>
-                            <b id="viewBeerSmell">0</b>
-                        </div>
-                        <div class="hb">
-                            <span>Íz</span>
-                            <div class="tube"><i id="viewBeerTasteBar"></i></div>
-                            <b id="viewBeerTaste">0</b>
-                        </div>
+                    <div class="input-group">
+                        <label for="viewBeerCompare">Hasonlítsd össze ezzel</label
+                        ><select class="fld" id="viewBeerCompare"></select>
                     </div>
+                    <div class="view-scores" id="viewBeerScores"></div>
                     <p class="view-total">
                         <span>Összpontszám <b id="viewBeerTotal">0</b></span
                         ><span>Átlag <b id="viewBeerAvg">0</b></span>
@@ -2036,23 +1901,11 @@
                             <dd id="viewDrinkDate"></dd>
                         </div>
                     </dl>
-                    <div>
-                        <div class="hb">
-                            <span>Külalak</span>
-                            <div class="tube"><i id="viewDrinkLookBar"></i></div>
-                            <b id="viewDrinkLook">0</b>
-                        </div>
-                        <div class="hb">
-                            <span>Illat</span>
-                            <div class="tube"><i id="viewDrinkSmellBar"></i></div>
-                            <b id="viewDrinkSmell">0</b>
-                        </div>
-                        <div class="hb">
-                            <span>Íz</span>
-                            <div class="tube"><i id="viewDrinkTasteBar"></i></div>
-                            <b id="viewDrinkTaste">0</b>
-                        </div>
+                    <div class="input-group">
+                        <label for="viewDrinkCompare">Hasonlítsd össze ezzel</label
+                        ><select class="fld" id="viewDrinkCompare"></select>
                     </div>
+                    <div class="view-scores" id="viewDrinkScores"></div>
                     <p class="view-total">
                         <span>Összpontszám <b id="viewDrinkTotal">0</b></span
                         ><span>Átlag <b id="viewDrinkAvg">0</b></span>
@@ -2755,6 +2608,8 @@
 
         <!-- Az ui.js rajzaira a többi szkript épít, ezért az az első -->
         <script src="ui.js"></script>
+        <script src="types.js"></script>
+        <script src="rating.js"></script>
         <script src="offline.js"></script>
         <script src="js.js"></script>
         <script src="beerpong.js"></script>
