@@ -121,6 +121,9 @@
             <symbol id="i-refresh" viewBox="0 0 24 24">
                 <path d="M20 11a8 8 0 0 0-14-4L4 9M4 4v5h5M4 13a8 8 0 0 0 14 4l2-2M20 20v-5h-5" />
             </symbol>
+            <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 5L4 10l5 5M4 10h10a6 6 0 0 1 0 12h-3" /></symbol>
+            <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></symbol>
+            <symbol id="i-resume" viewBox="0 0 24 24"><path d="M7 4.500l12 7.500-12 7.500z" /></symbol>
             <symbol id="i-dice" viewBox="0 0 24 24"><path d="M5 5h14v14H5zM9 9h.01M15 9h.01M12 12h.01M9 15h.01M15 15h.01" /></symbol>
             <symbol id="i-help" viewBox="0 0 24 24">
                 <path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.7.3-1 .8-1 1.700M12 17h.01" />
@@ -962,7 +965,7 @@
                         </p>
                     </div>
 
-                    <!-- SÖRPONG: a tartalmát a beerpong.js építi fel -->
+                    <!-- SÖRPONG: a tartalmát a beerpong.js építi fel, a meccs a #pong rétegen fut -->
                     <div class="main-tab-pane" id="user-beerpong-content"><div id="beerpong-root"></div></div>
 
                     <!-- FIÓKOM -->
@@ -2644,6 +2647,37 @@
         <div id="wipe" aria-hidden="true"><div class="foam"></div></div>
         <div id="toasts" role="status" aria-live="polite"></div>
 
+        <!-- SÖRPONG MECCS: teljes képernyős réteg, a pong-match.js tölti ki -->
+        <section class="pong" id="pong" tabindex="-1" aria-label="Sörpong meccs" hidden>
+            <div class="pint">
+                <canvas data-n="30"></canvas>
+                <div class="top">
+                    <div class="pg-top"></div>
+                    <div class="foam"></div>
+                </div>
+                <div class="pg-title"></div>
+                <div class="pg-arena">
+                    <div class="pg-bench" data-team="0"></div>
+                    <div class="pg-table">
+                        <div class="pg-net"></div>
+                        <div class="pg-side" data-team="0"></div>
+                        <div class="pg-side" data-team="1"></div>
+                        <div class="pg-cups"></div>
+                    </div>
+                    <div class="pg-bench" data-team="1"></div>
+                    <div class="pg-break" hidden>
+                        <p>Szünet</p>
+                        <button type="button" class="btn" data-pong="pause">Folytatás</button>
+                    </div>
+                </div>
+                <div class="pg-flood" hidden></div>
+            </div>
+            <div class="sheet pg-panel"></div>
+        </section>
+        <div class="modal-overlay" id="pongDialog" role="dialog" aria-modal="true" aria-labelledby="pongDialogTitle">
+            <div class="modal-content small" tabindex="-1"></div>
+        </div>
+
         <!-- Az ui.js rajzaira a többi szkript épít, ezért az az első -->
         <script src="ui.js"></script>
         <script src="types.js"></script>
@@ -2651,6 +2685,9 @@
         <script src="history.js"></script>
         <script src="offline.js"></script>
         <script src="js.js"></script>
+        <script src="pong-core.js"></script>
+        <script src="pong-data.js"></script>
+        <script src="pong-match.js"></script>
         <script src="beerpong.js"></script>
         <script src="landing.js"></script>
         <script src="easter_egg.js"></script>
