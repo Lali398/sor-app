@@ -1,2639 +1,1646 @@
-// api/sheet.js - Javított verzió
-import { google } from 'googleapis';
-import jwt from 'jsonwebtoken';
+// api/sheet.js – a Sör Táblázat teljes szerveroldala (Vercel függvény, adatbázis: Google Táblázat)
+//
+// Felépítés:  1. beállítások   2. segédfüggvények   3. Google Táblázat réteg
+//             4. azonosítás    5. műveletek (nyilvános / felhasználói / admin)   6. belépési pont
+import crypto from 'node:crypto';
+import { auth as googleAuth, sheets as createSheetsClient } from '@googleapis/sheets';
 import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
 import { authenticator } from 'otplib';
 import QRCode from 'qrcode';
-import { OAuth2Client } from 'google-auth-library';
-import crypto from 'crypto';
 
-// === KONFIGURÁCIÓ ===
-const ADMIN_BEERS_SHEET = "'Sör táblázat'!A4:V";
-const USERS_SHEET = 'Felhasználók'; 
-const GUEST_BEERS_SHEET = 'Vendég Sör Teszt';
-const GUEST_DRINKS_SHEET = 'Vendég ital teszt';
-const IDEAS_SHEET = 'Vendég ötletek';
-const RECOMMENDATIONS_SHEET = 'Vendég sör ajánló';
-const SUPPORT_SHEET = 'Hibajelentések';
-const WINNERS_SHEET = 'Nyertesek';
-const BEERPONG_SHEET = 'Sörpong';
+// ============================================================
+// 1. BEÁLLÍTÁSOK
+// ============================================================
 
-const COL_INDEXES = {
-  admin1: { beerName: 0, location: 1, type: 2, look: 3, smell: 4, taste: 5, score: 6, avg: 7, beerPercentage: 8, date: 9 },
-  admin2: { beerName: 12, location: 13, type: 14, look: 15, smell: 16, taste: 17, score: 18, avg: 19, beerPercentage: 20, date: 21 }
+const SHEET = {
+    adminBeers: 'Sör táblázat',
+    users: 'Felhasználók',
+    beers: 'Vendég Sör Teszt',
+    drinks: 'Vendég ital teszt',
+    ideas: 'Vendég ötletek',
+    recommendations: 'Vendég sör ajánló',
+    tickets: 'Hibajelentések',
+    reports: 'Jelentések',
+    consumptions: 'Fogyasztás napló',
+    winners: 'Nyertesek',
+    beerpong: 'Sörpong'
 };
 
-// === SEGÉDFÜGGVÉNYEK ===
-
-const transformRowToBeer = (row, userIndexes, ratedBy) => {
-    const beerName = row[userIndexes.beerName];
-    if (!beerName || beerName.trim() === '') return null;
-    return {
-        id: `${ratedBy}-${beerName.replace(/\s+/g, '-')}-${row[userIndexes.date] || ''}`,
-        beerName,
-        type: row[userIndexes.type] || 'N/A',
-        location: row[userIndexes.location] || '',
-        beerPercentage: parseFloat(row[userIndexes.beerPercentage]) || 0,
-        look: parseInt(row[userIndexes.look]) || 0,
-        smell: parseInt(row[userIndexes.smell]) || 0,
-        taste: parseInt(row[userIndexes.taste]) || 0,
-        totalScore: parseInt(row[userIndexes.score]) || 0,
-        avg: parseFloat(row[userIndexes.avg]) || 0,
-        date: row[userIndexes.date] || null,
-        ratedBy
-    };
+// Oszlopok sorszáma munkalaponként (A = 0, B = 1, ...)
+const USER = {
+    name: 0,
+    email: 1,
+    password: 2,
+    twoFactorSecret: 3,
+    twoFactorEnabled: 4,
+    achievements: 5,
+    badge: 6,
+    recoveryCode: 7,
+    lastActiveWeek: 8,
+    streak: 9,
+    longestStreak: 10,
+    googleId: 11,
+    warnings: 12,
+    banned: 13,
+    settings: 14
 };
+const BEER = {
+    date: 0,
+    userName: 1,
+    beerName: 2,
+    location: 3,
+    type: 4,
+    look: 5,
+    smell: 6,
+    taste: 7,
+    beerPercentage: 8,
+    totalScore: 9,
+    avg: 10,
+    notes: 11,
+    approved: 12,
+    email: 13,
+    id: 14
+};
+const DRINK = {
+    date: 0,
+    userName: 1,
+    drinkName: 2,
+    category: 3,
+    type: 4,
+    location: 5,
+    drinkPercentage: 6,
+    look: 7,
+    smell: 8,
+    taste: 9,
+    totalScore: 10,
+    avg: 11,
+    notes: 12,
+    email: 13
+};
+const IDEA = { submitter: 0, text: 1, timestamp: 2, status: 3, date: 4, email: 5, votes: 6, voters: 7 };
+const RECOMMENDATION = {
+    date: 0,
+    name: 1,
+    email: 2,
+    itemName: 3,
+    itemType: 4,
+    description: 5,
+    anonymous: 6,
+    category: 7,
+    edited: 8,
+    votes: 9,
+    voters: 10
+};
+const TICKET = { date: 0, name: 1, email: 2, subject: 3, message: 4, status: 5 };
+const REPORT = { date: 0, reporter: 1, type: 2, content: 3, reportedUser: 4, reason: 5, status: 6 };
+const CONSUMPTION = { date: 0, email: 1, beerName: 2, beerId: 3, qty: 4, dlPerGlass: 5, totalDl: 6, abv: 7 };
+const WINNER = { email: 2 };
+const BEERPONG = { email: 0, type: 1, id: 2, date: 3, data: 4 };
 
-const verifyUser = (req) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        throw new Error('Hiányzó vagy érvénytelen authentikációs token');
+// Az admin táblázatban két értékelő adatai vannak egymás mellett (A–J és M–V oszlop)
+const ADMIN_BEER = {
+    beerName: 0,
+    location: 1,
+    type: 2,
+    look: 3,
+    smell: 4,
+    taste: 5,
+    score: 6,
+    avg: 7,
+    percentage: 8,
+    date: 9
+};
+const ADMIN_RATERS = { admin1: 0, admin2: 12 }; // értékelő → első oszlopa
+
+const IDEA_WAITING = 'Megcsinálásra vár';
+const IDEA_DONE = 'Megcsinálva';
+const IDEA_HEADERS = ['Beküldő', 'Ki javasolta?'];
+const TICKET_STATUSES = ['Új', 'Folyamatban', 'Megoldva'];
+const REPORT_CLOSED = 'Lezárva'; // a lezárt jelentések státusza ezzel kezdődik
+const BANNED_MESSAGE = 'A fiókod fel lett függesztve a szabályzat megsértése miatt. 🚫';
+const WARNINGS_UNTIL_BAN = 2;
+const WARNING_MONTHS = 6;
+
+const TIME_ZONE = 'Europe/Budapest';
+const SESSION_LENGTH = '1d';
+const MINUTE = 60_000;
+const MAX_IMPORT_ROWS = 5000;
+const LONG_TEXT = 5000;
+const JSON_TEXT = 45_000; // egy cellába legfeljebb 50 000 karakter fér
+
+// Nyilvános azonosító, ugyanaz, mint a js.js-ben
+const GOOGLE_CLIENT_ID =
+    process.env.GOOGLE_CLIENT_ID || '150385298353-bq6vu49q2rh1lvkbblfa3hf67nun0adl.apps.googleusercontent.com';
+
+const REQUIRED_ENV = ['SPREADSHEET_ID', 'GOOGLE_CLIENT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'JWT_SECRET'];
+
+// A telefon és a szerver órája közti kis eltérés még belefér (±30 mp)
+authenticator.options = { window: 1 };
+
+// ============================================================
+// 2. SEGÉDFÜGGVÉNYEK
+// ============================================================
+
+// A felhasználónak szánt hiba: a szövege kimegy a kliensnek (minden más hibáé csak a naplóba kerül)
+class ApiError extends Error {
+    constructor(status, message, details = {}) {
+        super(message);
+        Object.assign(this, { status, details });
     }
-    const token = authHeader.split(' ')[1];
-    return jwt.verify(token, process.env.JWT_SECRET);
+}
+const fail = (status, message, details) => {
+    throw new ApiError(status, message, details);
 };
 
-// === 2FA TITKOS KULCS TITKOSÍTÁSA (nyugalmi állapotban, AES-256-GCM) ===
-// A TOTP-kulcsot nem lehet egyirányúan hashelni (a kódellenőrzéshez vissza kell tudni fejteni),
-// ezért a táblázatba írás előtt AES-256-GCM-mel titkosítjuk. A kulcs a TWOFA_ENC_KEY env-ből jön;
-// ha az nincs beállítva, a JWT_SECRET-re esik vissza, hogy a meglévő deploy ne törjön el.
-const TWOFA_ENC_PREFIX = 'enc:v1:';
-const get2FAKey = () => crypto.createHash('sha256')
-    .update(String(process.env.TWOFA_ENC_KEY || process.env.JWT_SECRET || ''))
-    .digest(); // 32 bájtos kulcs
+// Szám magyar ("8,33") és angol ("8.33") formából is
+const toNumber = (value) => parseFloat(String(value ?? '').replace(',', '.')) || 0;
+const clamp = (value, min, max) => Math.min(max, Math.max(min, toNumber(value)));
+const isTrue = (value) => ['TRUE', 'IGAZ'].includes(String(value ?? '').toUpperCase());
 
-const encrypt2FASecret = (plain) => {
-    if (!plain) return '';
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', get2FAKey(), iv);
-    const enc = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
-    const tag = cipher.getAuthTag();
-    return TWOFA_ENC_PREFIX + Buffer.concat([iv, tag, enc]).toString('base64');
-};
-
-const decrypt2FASecret = (stored) => {
-    if (!stored) return '';
-    // Visszafelé kompatibilitás: a korábbi, még titkosítatlan kulcsokat változatlanul visszaadjuk.
-    if (!String(stored).startsWith(TWOFA_ENC_PREFIX)) return stored;
+function parseJson(raw, fallback) {
     try {
-        const data = Buffer.from(String(stored).slice(TWOFA_ENC_PREFIX.length), 'base64');
-        const iv = data.subarray(0, 12);
-        const tag = data.subarray(12, 28);
-        const enc = data.subarray(28);
-        const decipher = crypto.createDecipheriv('aes-256-gcm', get2FAKey(), iv);
-        decipher.setAuthTag(tag);
-        return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
-    } catch (e) {
-        console.error('2FA decrypt error:', e);
-        return ''; // ne dőljön el a kérés; a megadott kód egyszerűen érvénytelennek számít majd
+        return (raw && JSON.parse(raw)) || fallback;
+    } catch {
+        return fallback;
     }
+}
+const parseList = (raw) => {
+    const list = parseJson(raw, []);
+    return Array.isArray(list) ? list : [];
 };
+const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// === STREAK SEGÉDFÜGGVÉNYEK ===
+// Felhasználótól érkező szöveg cellába írása. Az aposztróf hatására a Táblázat mindig sima szövegként
+// tárolja (a cellában nem látszik), így nem lehet képletet becsempészni, és az "1/2" sem lesz dátum.
+function text(value, maxLength = 200) {
+    const content = String(value ?? '').trim();
+    if (content.length > maxLength) fail(400, `Túl hosszú szöveg! (Legfeljebb ${maxLength} karakter lehet.)`);
+    return content && `'${content}`;
+}
+const jsonText = (value, maxLength = JSON_TEXT) => text(JSON.stringify(value), maxLength);
 
-// Dátum konvertálása Év-Hét formátumra (pl. "2024-W05")
-const getYearWeek = (date) => {
-    const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-    const dayNum = d.getUTCDay() || 7;
-    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(d.getUTCFullYear(),0,1));
-    const weekNo = Math.ceil((((d - yearStart) / 86400000) + 1)/7);
-    return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
-};
+const timestamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19); // UTC, a kliens is így várja
+const localDate = () => new Date().toLocaleDateString('hu-HU', { timeZone: TIME_ZONE });
+const newId = () => `${Date.now()}-${crypto.randomBytes(6).toString('hex')}`;
 
-// Streak frissítése a Sheet-ben
-async function updateUserStreak(sheets, spreadsheetId, userEmail) {
-    try {
-        // 1. Felhasználó megkeresése
-        const usersRes = await sheets.spreadsheets.values.get({ 
-            spreadsheetId, 
-            range: `Felhasználók!A:K` // Kibővítjük a lekérést a K oszlopig
-        });
-        
-        const rows = usersRes.data.values || [];
-        const rowIndex = rows.findIndex(row => row[1] === userEmail); // 1-es index az email
-        
-        if (rowIndex === -1) return null;
+// 10 karakter a könnyen összetéveszthető jelek (0/O, 1/I) nélkül
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const newRecoveryCode = () =>
+    Array.from({ length: 10 }, () => RECOVERY_ALPHABET[crypto.randomInt(RECOVERY_ALPHABET.length)]).join('');
 
-        // Adatok kiolvasása (I, J, K oszlopok -> index 8, 9, 10)
-        const lastActivityWeek = rows[rowIndex][8] || "";
-        let currentStreak = parseInt(rows[rowIndex][9]) || 0;
-        let longestStreak = parseInt(rows[rowIndex][10]) || 0;
+// A kliens a sorok 0-tól számolt sorszámát küldi
+function toIndex(value) {
+    const index = typeof value === 'string' && value.trim() ? Number(value) : value;
+    if (!Number.isInteger(index) || index < 0) fail(400, 'Érvénytelen index');
+    return index;
+}
 
-        const currentYearWeek = getYearWeek(new Date());
+// Külalak + illat + íz → ellenőrzött pontok, összeg és átlag
+function rate(item) {
+    const [look, smell, taste] = [item.look, item.smell, item.taste].map((score) => clamp(score, 0, 10));
+    const totalScore = Math.round((look + smell + taste) * 100) / 100;
+    return { look, smell, taste, totalScore, avg: (totalScore / 3).toFixed(2).replace('.', ',') };
+}
 
-        // LOGIKA:
-        if (lastActivityWeek === currentYearWeek) {
-            // Már posztolt ezen a héten -> Nincs teendő, csak visszaadjuk a jelenlegit
-            return { currentStreak, longestStreak, isNew: false };
-        }
+// { oszlopnév: érték } → táblázatsor az oszlopok sorrendjében
+const toRow = (columns, values) => Object.keys(columns).map((column) => values[column] ?? '');
 
-        // Előző hét kiszámítása ellenőrzéshez
-        const d = new Date();
-        d.setDate(d.getDate() - 7); // Visszamegyünk 7 napot
-        const previousWeek = getYearWeek(d);
+// ============================================================
+// 3. GOOGLE TÁBLÁZAT RÉTEG
+// ============================================================
 
-        if (lastActivityWeek === previousWeek) {
-            // Múlt héten posztolt -> Növeljük a streak-et
-            currentStreak++;
-        } else {
-            // Kihagyott egy hetet (vagy ez az első) -> Reset 1-re
-            currentStreak = 1;
-        }
+// A kliens a függvény élettartama alatt megmarad, így nem kell kérésenként újra hitelesíteni
+let spreadsheetsClient;
+function spreadsheets() {
+    spreadsheetsClient ??= createSheetsClient({
+        version: 'v4',
+        auth: new googleAuth.GoogleAuth({
+            credentials: {
+                client_email: process.env.GOOGLE_CLIENT_EMAIL,
+                private_key: process.env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n')
+            },
+            scopes: ['https://www.googleapis.com/auth/spreadsheets']
+        })
+    }).spreadsheets;
+    return spreadsheetsClient;
+}
+const inSpreadsheet = (params) => ({ spreadsheetId: process.env.SPREADSHEET_ID, ...params });
 
-        // Rekord ellenőrzése
-        if (currentStreak > longestStreak) {
-            longestStreak = currentStreak;
-        }
+const columnLetter = (index) => String.fromCharCode(65 + index);
+const allColumns = (columns) => `A:${columnLetter(Object.keys(columns).length - 1)}`;
 
-        // Mentés a Sheet-be (I, J, K oszlopok frissítése az adott sorban)
-        const updateRange = `Felhasználók!I${rowIndex + 1}:K${rowIndex + 1}`;
-        await sheets.spreadsheets.values.update({
-            spreadsheetId,
-            range: updateRange,
+// Több munkalap olvasása egyetlen kéréssel: readSheets([SHEET.users, 'A:O'], ...) → sorok tömbjei
+async function readSheets(...sources) {
+    const { data } = await spreadsheets().values.batchGet(
+        inSpreadsheet({ ranges: sources.map(([sheet, range]) => `'${sheet}'!${range}`) })
+    );
+    return data.valueRanges.map(({ values }) => values || []);
+}
+const readSheet = async (sheet, range) => (await readSheets([sheet, range]))[0];
+
+const readUsers = () => readSheet(SHEET.users, allColumns(USER));
+
+// Új sorok a munkalap végére, { oszlopnév: érték } alakból
+const appendRecords = (sheet, columns, ...records) =>
+    spreadsheets().values.append(
+        inSpreadsheet({
+            range: `'${sheet}'!${allColumns(columns)}`,
             valueInputOption: 'USER_ENTERED',
-            resource: { values: [[currentYearWeek, currentStreak, longestStreak]] }
-        });
+            requestBody: { values: records.map((record) => toRow(columns, record)) }
+        })
+    );
 
-        return { currentStreak, longestStreak, isNew: true };
+// Egymás melletti cellák írása egy soron belül: { sheet, index, column, values }
+const writeCells = (...changes) =>
+    spreadsheets().values.batchUpdate(
+        inSpreadsheet({
+            requestBody: {
+                valueInputOption: 'USER_ENTERED',
+                data: changes.map(({ sheet, index, column, values }) => {
+                    const lastColumn = columnLetter(column + values.length - 1);
+                    return {
+                        range: `'${sheet}'!${columnLetter(column)}${index + 1}:${lastColumn}${index + 1}`,
+                        values: [values]
+                    };
+                })
+            }
+        })
+    );
 
-    } catch (e) {
-        console.error("Streak update error:", e);
+async function readSheetIds() {
+    const { data } = await spreadsheets().get(inSpreadsheet({ fields: 'sheets.properties(sheetId,title)' }));
+    return new Map(data.sheets.map(({ properties }) => [properties.title, properties.sheetId]));
+}
+
+// Sorok törlésének utasításai. Alulról felfelé halad, hogy a fentebbi sorszámok ne csússzanak el,
+// és ugyanannyi üres sort tesz a lap aljára, hogy a lap mérete ne fogyjon.
+function deleteRowRequests(sheetId, indexes) {
+    if (indexes.length === 0) return [];
+    const blocks = [];
+    for (const index of [...indexes].sort((a, b) => b - a)) {
+        const block = blocks.at(-1);
+        if (block?.startIndex === index + 1) block.startIndex = index;
+        else blocks.push({ startIndex: index, endIndex: index + 1 });
+    }
+    return [
+        { appendDimension: { sheetId, dimension: 'ROWS', length: indexes.length } },
+        ...blocks.map((block) => ({ deleteDimension: { range: { sheetId, dimension: 'ROWS', ...block } } }))
+    ];
+}
+
+// Egy kérés összes utasítása egyszerre fut le: vagy mind sikerül, vagy semmi nem változik
+const applyRequests = (requests) => spreadsheets().batchUpdate(inSpreadsheet({ requestBody: { requests } }));
+
+async function deleteRows(sheet, indexes) {
+    const sheetId = (await readSheetIds()).get(sheet);
+    await applyRequests(deleteRowRequests(sheetId, indexes));
+}
+
+// ============================================================
+// 4. AZONOSÍTÁS ÉS VÉDELEM
+// ============================================================
+
+// --- Próbálkozások korlátozása ---
+// Csak a memóriában él, és az IP-címet is csak hashelve, a korlát idejéig tartja meg.
+const attempts = new Map();
+
+function limitAttempts(name, who, max, windowMs = 15 * MINUTE) {
+    const now = Date.now();
+    if (attempts.size > 5000) {
+        for (const [key, { resetAt }] of attempts) if (resetAt <= now) attempts.delete(key);
+    }
+    const key = crypto.createHmac('sha256', process.env.JWT_SECRET).update(`${name}:${who}`).digest('base64');
+    const entry = attempts.get(key);
+    const current = entry?.resetAt > now ? entry : { count: 0, resetAt: now + windowMs };
+    if (current.count >= max) {
+        const minutes = Math.ceil((current.resetAt - now) / MINUTE);
+        fail(429, `Túl sok próbálkozás! Próbáld újra ${minutes} perc múlva.`);
+    }
+    current.count++;
+    attempts.set(key, current);
+    return () => attempts.delete(key); // siker esetén hívandó
+}
+
+// --- Jelszavak ---
+const PASSWORD_PATTERN = /^(?=.*[0-9])(?=.*[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]).{8,200}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function requireStrongPassword(password) {
+    if (typeof password !== 'string' || !PASSWORD_PATTERN.test(password)) {
+        fail(400, 'A jelszó gyenge! (Min. 8 karakter, 1 szám, 1 spec. karakter)');
+    }
+}
+const hash = (secret) => bcrypt.hash(secret, 10);
+const unusablePassword = () => crypto.randomBytes(24).toString('base64'); // csak Google-lel használt fiókhoz
+const matchesHash = async (secret, storedHash) =>
+    typeof secret === 'string' && Boolean(storedHash) && bcrypt.compare(secret, storedHash);
+
+// Időzítésből sem lehet kitalálni, hány karakter egyezett
+const sha256 = (value) => crypto.createHash('sha256').update(String(value)).digest();
+const safeEqual = (a, b) => crypto.timingSafeEqual(sha256(a), sha256(b));
+
+// --- A 2FA-kulcs titkosítása a táblázatban (AES-256-GCM) ---
+// A kulcs a TWOFA_ENC_KEY változóból jön, ennek hiányában a JWT_SECRET-ből.
+const TWOFA_PREFIX = 'enc:v1:';
+const twoFactorKey = () => sha256(process.env.TWOFA_ENC_KEY || process.env.JWT_SECRET);
+
+function encrypt2FASecret(secret) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', twoFactorKey(), iv);
+    const encrypted = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+    return TWOFA_PREFIX + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+}
+
+function decrypt2FASecret(stored) {
+    if (!stored?.startsWith(TWOFA_PREFIX)) return stored || ''; // a régi kulcsok még titkosítatlanok
+    try {
+        const data = Buffer.from(stored.slice(TWOFA_PREFIX.length), 'base64');
+        const decipher = crypto.createDecipheriv('aes-256-gcm', twoFactorKey(), data.subarray(0, 12));
+        decipher.setAuthTag(data.subarray(12, 28));
+        return Buffer.concat([decipher.update(data.subarray(28)), decipher.final()]).toString('utf8');
+    } catch (error) {
+        console.error('2FA kulcs visszafejtési hiba:', error.message);
+        return '';
+    }
+}
+
+// Üres kulccsal bárki tudna érvényes kódot számolni, ezért kulcs nélkül a kód mindig hibás
+const isValid2FACode = (code, secret) =>
+    Boolean(secret) && /^\d{6}$/.test(String(code)) && authenticator.check(String(code), secret);
+
+// --- Tokenek ---
+const signToken = (payload, expiresIn) => jwt.sign(payload, process.env.JWT_SECRET, { expiresIn });
+
+function readToken(token) {
+    try {
+        return jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    } catch {
         return null;
     }
 }
 
-// === PUBLIKUS PROFIL / TOPLISTA SEGÉDFÜGGVÉNYEK ===
-
-// Publikus azonosító az e-mail címből (HMAC) - így az e-mail cím SOHA nem kerül ki a kliensekhez
-const getPublicId = (email, secret) => {
-    return crypto.createHmac('sha256', secret)
-        .update(String(email).trim().toLowerCase())
-        .digest('hex')
-        .substring(0, 12);
+// A jelszó ujjlenyomata a munkamenetben: jelszócsere után a korábbi belépések maguktól érvénytelenek
+const passwordVersion = (passwordHash) =>
+    crypto
+        .createHmac('sha256', process.env.JWT_SECRET)
+        .update(`jelszó:${passwordHash ?? ''}`)
+        .digest('base64url')
+        .slice(0, 12);
+const createSession = (row) => {
+    const session = { email: row[USER.email], name: row[USER.name], v: passwordVersion(row[USER.password]) };
+    return signToken(session, SESSION_LENGTH);
 };
 
-const parseUserSettings = (raw) => {
-    try { return raw ? JSON.parse(raw) : {}; } catch (e) { return {}; }
-};
+// A jelszó utáni, még 2FA-kódra váró belépés jegye. A kliens változatlanul visszaküldi (tempEmail),
+// munkamenetként viszont nem használható, mert nincs benne "email".
+const create2FATicket = (email) => signToken({ pending2FA: email }, '5m');
 
-// OPT-IN: a profil csak akkor publikus, ha a felhasználó kifejezetten bekapcsolta a Fiókom fülön.
-// Szándékosan új kulcs (publicProfileOptIn), hogy a korábbi automatikus settings-szinkron értékei ne számítsanak.
-const isProfilePublic = (settings) => settings.publicProfileOptIn === true || settings.publicProfileOptIn === 'true';
+// Az élő (nem törölt, nem kitiltott) fiókok listája, percenként frissítve
+let accounts = { loadedAt: 0 };
 
-// Magyar formátumú szám (pl. "8,33") biztonságos parse-olása
-const parseHuFloat = (val) => parseFloat(String(val ?? '').replace(',', '.')) || 0;
+function loadAccounts() {
+    const rows = readSheets([SHEET.users, 'B:C'], [SHEET.users, 'N:N']).then(
+        ([users, banned]) =>
+            new Map(
+                users.map(([email, passwordHash], i) => [
+                    email,
+                    { isBanned: isTrue(banned[i]?.[0]), version: passwordVersion(passwordHash) }
+                ])
+            )
+    );
+    accounts = { loadedAt: Date.now(), rows };
+    rows.catch(() => (accounts = { loadedAt: 0 }));
+    return rows;
+}
 
-// Sör- és italértékelések összesítése e-mail címenként (toplistához és publikus profilhoz)
-const buildRatingStats = (beerRows, drinkRows) => {
-    const stats = {};
-    const ensure = (email) => {
-        if (!stats[email]) {
-            stats[email] = { beerCount: 0, drinkCount: 0, sumAvg: 0, beers: [], drinks: [], types: {}, locations: {}, firstDate: null };
-        }
-        return stats[email];
+async function requireActiveAccount({ email, v }) {
+    // A "v" nélküli token még a frissítés előtti, legfeljebb egy napig él
+    const isValid = (account) => account && !account.isBanned && (!v || v === account.version);
+    const isFresh = Date.now() - accounts.loadedAt < MINUTE;
+    if (isFresh && isValid((await accounts.rows).get(email))) return;
+
+    const account = (await loadAccounts()).get(email); // elutasítás előtt mindig friss adat
+    if (isValid(account)) return;
+    if (!account) fail(401, 'Ez a fiók már nem létezik.');
+    if (account.isBanned) fail(403, BANNED_MESSAGE);
+    fail(401, 'A jelszavad megváltozott, kérlek jelentkezz be újra.');
+}
+
+async function requireUser(req) {
+    const user = readToken(req.headers.authorization?.replace(/^Bearer /, ''));
+    if (!user?.email) fail(401, 'A munkameneted lejárt, kérlek jelentkezz be újra.');
+    if (!user.isAdmin) await requireActiveAccount(user);
+    return user;
+}
+
+// --- Felhasználó sorának keresése ---
+const normalizeEmail = (email) =>
+    String(email ?? '')
+        .trim()
+        .toLowerCase();
+
+// Belépéshez: a pontos egyezés az első, utána a kis- és nagybetűtől független
+function findUserIndex(rows, email) {
+    const exact = rows.findIndex((row) => row[USER.email] === email);
+    if (exact >= 0) return exact;
+    const normalized = normalizeEmail(email);
+    return normalized ? rows.findIndex((row) => normalizeEmail(row[USER.email]) === normalized) : -1;
+}
+
+// A bejelentkezett felhasználó saját sora
+async function getOwnAccount(user) {
+    const rows = await readUsers();
+    const index = rows.findIndex((row) => row[USER.email] === user.email);
+    if (index === -1) fail(404, 'Felhasználó nem található.');
+    return { rows, index, row: rows[index] };
+}
+const updateUser = (index, column, ...values) => writeCells({ sheet: SHEET.users, index, column, values });
+
+const readAchievements = (row) => parseJson(row[USER.achievements], { unlocked: [] });
+const readStreak = (row) => ({
+    current: parseInt(row[USER.streak], 10) || 0,
+    longest: parseInt(row[USER.longestStreak], 10) || 0
+});
+
+// A kliensnek küldött felhasználói adatok
+const toClientUser = (row) => ({
+    name: row[USER.name],
+    email: row[USER.email],
+    has2FA: isTrue(row[USER.twoFactorEnabled]),
+    achievements: readAchievements(row),
+    badge: row[USER.badge] || '',
+    streak: readStreak(row),
+    isGoogleLinked: Boolean(row[USER.googleId]),
+    settings: parseJson(row[USER.settings], {})
+});
+const loginResponse = (row) => ({ token: createSession(row), user: toClientUser(row) });
+
+async function createUser({ name, email, password, googleId = '' }) {
+    const recoveryCode = newRecoveryCode();
+    const [passwordHash, recoveryHash] = await Promise.all([hash(password), hash(recoveryCode)]);
+    const values = {
+        name,
+        email,
+        password: passwordHash,
+        twoFactorEnabled: 'FALSE',
+        achievements: JSON.stringify({ unlocked: [] }),
+        recoveryCode: recoveryHash,
+        streak: 0,
+        longestStreak: 0,
+        googleId
     };
+    const cells = { ...values, name: text(name, 100), email: text(email), googleId: text(googleId) };
+    await appendRecords(SHEET.users, USER, cells);
+    return { recoveryCode, row: toRow(USER, values) };
+}
 
-    // Vendég Sör Teszt: A=dátum, C=név, D=hely, E=típus, K=átlag, N=email
-    beerRows.forEach(row => {
-        const email = row[13];
-        const name = row[2];
-        if (!email || !email.includes('@') || !name) return;
-        const s = ensure(email);
-        const avg = parseHuFloat(row[10]);
-        s.beerCount++;
-        s.sumAvg += avg;
-        s.beers.push({ name, type: row[4] || 'N/A', avg });
-        if (row[4]) s.types[row[4]] = (s.types[row[4]] || 0) + 1;
-        if (row[3]) s.locations[row[3]] = (s.locations[row[3]] || 0) + 1;
-        if (row[0] && (!s.firstDate || row[0] < s.firstDate)) s.firstDate = row[0];
-    });
+async function verifyGoogleToken(idToken) {
+    try {
+        const client = new googleAuth.OAuth2(GOOGLE_CLIENT_ID);
+        const ticket = await client.verifyIdToken({ idToken, audience: GOOGLE_CLIENT_ID });
+        const { sub, email, name, email_verified: isVerified } = ticket.getPayload();
+        if (isVerified) return { googleId: sub, email, name: name || email };
+    } catch (error) {
+        console.warn('Érvénytelen Google token:', error.message);
+    }
+    return fail(401, 'Sikertelen Google azonosítás. Próbáld újra!');
+}
 
-    // Vendég ital teszt: A=dátum, C=név, E=típus, L=átlag, N=email
-    drinkRows.forEach(row => {
-        const email = row[13];
-        const name = row[2];
-        if (!email || !email.includes('@') || !name) return;
-        const s = ensure(email);
-        const avg = parseHuFloat(row[11]);
-        s.drinkCount++;
-        s.sumAvg += avg;
-        s.drinks.push({ name, type: row[4] || row[3] || 'N/A', avg });
-        if (row[0] && (!s.firstDate || row[0] < s.firstDate)) s.firstDate = row[0];
-    });
+// A korábbi kód számként mentette a Google-azonosítót, így az csonkult ("1,15123E+20")
+const isTruncatedId = (stored, googleId) =>
+    stored !== googleId && Math.abs(toNumber(stored) / Number(googleId) - 1) < 1e-4;
 
-    return stats;
+// --- Heti sorozat (streak) ---
+// Év és ISO-hét, pl. "2024-W05"
+function getYearWeek(date) {
+    const day = new Date(date.toLocaleDateString('sv-SE', { timeZone: TIME_ZONE })); // helyi nap, UTC éjfél
+    day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7)); // a hét csütörtökje dönti el az évet
+    const yearStart = Date.UTC(day.getUTCFullYear(), 0, 1);
+    const week = Math.ceil(((day - yearStart) / (24 * 60 * MINUTE) + 1) / 7);
+    return `${day.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+}
+
+async function updateStreak(user) {
+    try {
+        const { index, row } = await getOwnAccount(user);
+        const thisWeek = getYearWeek(new Date());
+        const lastWeek = getYearWeek(new Date(Date.now() - 7 * 24 * 60 * MINUTE));
+        const lastActive = row[USER.lastActiveWeek];
+        if (lastActive === thisWeek) return;
+
+        const { current, longest } = readStreak(row);
+        const streak = lastActive === lastWeek ? current + 1 : 1;
+        await updateUser(index, USER.lastActiveWeek, thisWeek, streak, Math.max(streak, longest));
+    } catch (error) {
+        console.error('Streak frissítési hiba:', error.message); // az értékelés már elmentve, emiatt ne bukjon el
+    }
+}
+
+// --- Nyilvános profil ---
+// Az e-mail-címből képzett azonosító: a cím maga soha nem kerül ki a többi felhasználóhoz
+const getPublicId = (email) =>
+    crypto.createHmac('sha256', process.env.JWT_SECRET).update(normalizeEmail(email)).digest('hex').slice(0, 12);
+
+const isProfilePublic = (row) => ['true', true].includes(parseJson(row[USER.settings], {}).publicProfileOptIn);
+
+// Sör- és italértékelések e-mail-cím szerint csoportosítva
+async function loadRatings() {
+    const [beerRows, drinkRows] = await readSheets([SHEET.beers, allColumns(BEER)], [SHEET.drinks, allColumns(DRINK)]);
+    const ratings = [
+        ...beerRows.map((row) => ({
+            kind: 'beer',
+            email: row[BEER.email],
+            name: row[BEER.beerName],
+            type: row[BEER.type],
+            location: row[BEER.location],
+            avg: toNumber(row[BEER.avg]),
+            date: row[BEER.date]
+        })),
+        ...drinkRows.map((row) => ({
+            kind: 'drink',
+            email: row[DRINK.email],
+            name: row[DRINK.drinkName],
+            type: row[DRINK.type] || row[DRINK.category],
+            avg: toNumber(row[DRINK.avg]),
+            date: row[DRINK.date]
+        }))
+    ].filter(({ email, name }) => email?.includes('@') && name);
+
+    const byEmail = new Map();
+    for (const rating of ratings) {
+        if (!byEmail.has(rating.email)) byEmail.set(rating.email, []);
+        byEmail.get(rating.email).push(rating);
+    }
+    return (email) => byEmail.get(email) || [];
+}
+
+function summarizeProfile(row, ratings) {
+    const beerCount = ratings.filter(({ kind }) => kind === 'beer').length;
+    const totalCount = ratings.length;
+    const average = ratings.reduce((sum, { avg }) => sum + avg, 0) / (totalCount || 1);
+    const { current, longest } = readStreak(row);
+    return {
+        beerCount,
+        drinkCount: totalCount - beerCount,
+        totalCount,
+        avgScore: Number(average.toFixed(2)),
+        currentStreak: current,
+        longestStreak: longest,
+        achievementCount: readAchievements(row).unlocked?.length || 0
+    };
+}
+
+function mostCommon(values) {
+    const counts = new Map();
+    for (const value of values) if (value) counts.set(value, (counts.get(value) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+}
+
+// ============================================================
+// 5/a. NYILVÁNOS MŰVELETEK (bejelentkezés nélkül)
+// ============================================================
+
+const publicActions = {
+    // Admin belépés PIN-kóddal
+    async GET_DATA({ pin }, ip) {
+        const { ADMIN_PIN } = process.env;
+        if (!ADMIN_PIN) fail(500, 'Szerver hiba: Nincs beállítva PIN.');
+        const clearOwn = limitAttempts('pin', ip, 5);
+        const clearAll = limitAttempts('pin', 'mindenki', 30); // sok címről indított próbálgatás ellen
+        if (!safeEqual(String(pin).trim(), ADMIN_PIN.trim())) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            fail(401, 'Hibás PIN kód!');
+        }
+        clearOwn();
+        clearAll();
+
+        const rows = await readSheet(SHEET.adminBeers, 'A4:V');
+        const beers = rows.flatMap((row) =>
+            Object.entries(ADMIN_RATERS).flatMap(([ratedBy, firstColumn]) => {
+                const cell = (column) => row[firstColumn + ADMIN_BEER[column]];
+                const beerName = cell('beerName');
+                if (!beerName?.trim()) return [];
+                return {
+                    id: `${ratedBy}-${beerName.replace(/\s+/g, '-')}-${cell('date') || ''}`,
+                    beerName,
+                    type: cell('type') || 'N/A',
+                    location: cell('location') || '',
+                    beerPercentage: toNumber(cell('percentage')),
+                    look: toNumber(cell('look')),
+                    smell: toNumber(cell('smell')),
+                    taste: toNumber(cell('taste')),
+                    totalScore: toNumber(cell('score')),
+                    avg: toNumber(cell('avg')),
+                    date: cell('date') || null,
+                    ratedBy
+                };
+            })
+        );
+        const adminToken = signToken({ email: 'admin@sortablazat.hu', name: 'Admin', isAdmin: true }, SESSION_LENGTH);
+        return { beers, users: [], adminToken };
+    },
+
+    async REGISTER_USER({ name, email, password }, ip) {
+        if (!String(name ?? '').trim() || !email || !password) fail(400, 'Minden mező kitöltése kötelező!');
+        const address = normalizeEmail(email);
+        if (!EMAIL_PATTERN.test(address)) fail(400, 'Érvénytelen email cím!');
+        requireStrongPassword(password);
+        limitAttempts('register', ip, 20, 60 * MINUTE);
+
+        if (findUserIndex(await readUsers(), address) >= 0) fail(409, 'Ez az e-mail cím már regisztrálva van.');
+        const { recoveryCode } = await createUser({ name: String(name).trim(), email: address, password });
+        return { message: 'Sikeres regisztráció!', recoveryCode }; // a kód csak most látható utoljára
+    },
+
+    async LOGIN_USER({ email, password }, ip) {
+        const clearAttempts = limitAttempts('login', `${ip} ${normalizeEmail(email)}`, 10);
+        const rows = await readUsers();
+        const row = rows[findUserIndex(rows, email)];
+        if (!row || !(await matchesHash(password, row[USER.password]))) fail(401, 'Hibás e-mail cím vagy jelszó.');
+        clearAttempts();
+
+        if (isTrue(row[USER.banned])) fail(403, BANNED_MESSAGE);
+        if (isTrue(row[USER.twoFactorEnabled])) {
+            return { require2fa: true, tempEmail: create2FATicket(row[USER.email]) };
+        }
+        return loginResponse(row);
+    },
+
+    // Az "email" mezőben a jelszavas belépéskor kapott jegy érkezik vissza
+    async VERIFY_2FA_LOGIN({ email: ticket, token: code }) {
+        const email = readToken(ticket)?.pending2FA;
+        if (!email) fail(401, 'A belépés lejárt, kérlek add meg újra a jelszavad!');
+        const clearAttempts = limitAttempts('2fa', email, 5);
+
+        const row = (await readUsers()).find((user) => user[USER.email] === email);
+        if (!row) fail(401, 'Hiba az azonosításban.');
+        if (isTrue(row[USER.banned])) fail(403, BANNED_MESSAGE);
+        if (!isValid2FACode(code, decrypt2FASecret(row[USER.twoFactorSecret]))) fail(401, 'Érvénytelen 2FA kód!');
+        clearAttempts();
+        return loginResponse(row);
+    },
+
+    async RESET_PASSWORD({ email, recoveryCode, newPassword }, ip) {
+        if (!email || !recoveryCode || !newPassword) fail(400, 'Hiányzó adatok!');
+        requireStrongPassword(newPassword);
+        const clearAttempts = limitAttempts('reset', `${ip} ${normalizeEmail(email)}`, 5);
+
+        const rows = await readUsers();
+        const index = findUserIndex(rows, email);
+        if (index === -1) fail(404, 'Nincs ilyen felhasználó.');
+        const storedHash = rows[index][USER.recoveryCode];
+        if (!storedHash) fail(400, 'Ehhez a fiókhoz nincs beállítva helyreállító kód.');
+        if (!(await matchesHash(String(recoveryCode).trim().toUpperCase(), storedHash))) {
+            fail(401, 'Hibás helyreállító kód!');
+        }
+        clearAttempts();
+        await updateUser(index, USER.password, await hash(newPassword));
+        accounts = { loadedAt: 0 };
+        return { message: 'Jelszó sikeresen megváltoztatva! Most már beléphetsz.' };
+    },
+
+    // Google belépés: az összekötött fiókba, ennek hiányában új fiókba.
+    // Ha az e-mail-címmel már van fiók, de nincs ehhez a Google-fiókhoz kötve, bárki regisztrálhatta. Ezért az első
+    // összekötéshez kell a jelszava, vagy a cím igazolt tulajdonosa átveszi: ekkor a régi jelszó és belépés megszűnik.
+    async GOOGLE_LOGIN({ token, password, takeOver }, ip) {
+        const { googleId, email, name } = await verifyGoogleToken(token);
+        const rows = await readUsers();
+        const linkedIndex = rows.findIndex((row) => row[USER.googleId] === googleId);
+        const index = linkedIndex >= 0 ? linkedIndex : findUserIndex(rows, email);
+
+        if (index === -1) {
+            const { row } = await createUser({ name, email, password: unusablePassword(), googleId });
+            return { ...loginResponse(row), isNewUser: true };
+        }
+
+        const row = rows[index];
+        if (isTrue(row[USER.banned])) fail(403, BANNED_MESSAGE);
+        if (linkedIndex >= 0) return { ...loginResponse(row), isNewUser: false };
+
+        let recoveryCode;
+        if (!isTruncatedId(row[USER.googleId], googleId)) {
+            if (isTrue(row[USER.twoFactorEnabled])) {
+                fail(
+                    403,
+                    'Ezt a fiókot kétlépcsős azonosítás védi. Lépj be a jelszavaddal, majd kösd össze a Google-fiókod a beállításokban!'
+                );
+            }
+            if (takeOver === true) {
+                recoveryCode = newRecoveryCode();
+                const hashes = await Promise.all([hash(unusablePassword()), hash(recoveryCode)]);
+                [row[USER.password], row[USER.recoveryCode]] = hashes;
+            } else if (password) {
+                const clearAttempts = limitAttempts('login', `${ip} ${normalizeEmail(email)}`, 10);
+                if (!(await matchesHash(password, row[USER.password]))) fail(401, 'Hibás jelszó.');
+                clearAttempts();
+            } else {
+                fail(
+                    409,
+                    'Ezzel az e-mail-címmel már van jelszavas fiók. Lépj be a jelszavaddal, majd kösd össze a Google-fiókod a beállításokban!',
+                    { needsPassword: true }
+                );
+            }
+        }
+        row[USER.googleId] = googleId;
+        const cell = (column, value) => ({ sheet: SHEET.users, index, column, values: [value] });
+        await writeCells(
+            cell(USER.googleId, text(googleId)),
+            ...(recoveryCode
+                ? [cell(USER.password, row[USER.password]), cell(USER.recoveryCode, row[USER.recoveryCode])]
+                : [])
+        );
+        if (recoveryCode) accounts = { loadedAt: 0 }; // a korábbi belépések azonnal megszűnnek
+        return { ...loginResponse(row), isNewUser: false, ...(recoveryCode && { recoveryCode }) };
+    },
+
+    async SUBMIT_SUPPORT_TICKET({ name, email, subject, message }, ip) {
+        if (!name || !email || !subject || !message) fail(400, 'Minden mező kitöltése kötelező!');
+        if (!EMAIL_PATTERN.test(email)) fail(400, 'Érvénytelen email cím!');
+        const ticket = {
+            date: localDate(),
+            name: text(name, 100),
+            email: text(email),
+            subject: text(subject),
+            message: text(message, LONG_TEXT),
+            status: TICKET_STATUSES[0]
+        };
+        limitAttempts('ticket', ip, 10, 60 * MINUTE);
+        await appendRecords(SHEET.tickets, TICKET, ticket);
+        return { message: 'Hibajelentésed sikeresen elküldve! Hamarosan válaszolunk az emaileden keresztül. 📧' };
+    }
 };
 
+// ============================================================
+// 5/b. FELHASZNÁLÓI MŰVELETEK (érvényes munkamenettel)
+// ============================================================
 
-// === FŐ HANDLER FÜGGVÉNY ===
+// --- Sörök és italok közös kezelése ---
+const ITEMS = {
+    beer: {
+        label: 'Sör',
+        sheet: SHEET.beers,
+        columns: BEER,
+        nameField: 'beerName',
+        percentageField: 'beerPercentage',
+        textFields: ['beerName', 'location', 'type'],
+        groupField: 'type', // import: név + dátum + ez + pontszám alapján duplikáció
+        defaults: {}
+    },
+    drink: {
+        label: 'Ital',
+        sheet: SHEET.drinks,
+        columns: DRINK,
+        nameField: 'drinkName',
+        percentageField: 'drinkPercentage',
+        textFields: ['drinkName', 'category', 'type', 'location'],
+        groupField: 'category',
+        defaults: { category: 'Egyéb', type: 'Alkoholos' }
+    }
+};
+const HIDDEN_ITEM_FIELDS = ['userName', 'approved', 'email'];
+const TEXT_ITEM_FIELDS = ['date', 'beerName', 'drinkName', 'category', 'type', 'location', 'notes', 'id'];
+
+// Táblázatsor → a kliensnek küldött tétel (a "4,8" számként megy ki, mert a szerkesztő számmezője csak azt fogadja el)
+const toItem = (columns, row) =>
+    Object.fromEntries(
+        Object.entries(columns)
+            .filter(([field]) => !HIDDEN_ITEM_FIELDS.includes(field))
+            .map(([field, column]) => {
+                const isText = TEXT_ITEM_FIELDS.includes(field);
+                return [field, isText ? row[column] || '' : toNumber(row[column])];
+            })
+    );
+
+// Kliensről érkező tétel → ellenőrzött, táblázatba írható rekord
+function toItemRecord({ nameField, percentageField, textFields }, item, user, date = timestamp()) {
+    if (!String(item[nameField] ?? '').trim()) fail(400, 'A név megadása kötelező!');
+    return {
+        ...Object.fromEntries(textFields.map((field) => [field, text(item[field])])),
+        ...rate(item),
+        [percentageField]: clamp(item[percentageField], 0, 100),
+        notes: text(item.notes, LONG_TEXT),
+        date,
+        userName: text(user.name),
+        email: text(user.email),
+        approved: 'Nem',
+        id: text(newId())
+    };
+}
+
+// A kliens a saját listáján belüli sorszámot küldi: ebből lesz a munkalap sorának sorszáma
+async function findOwnRow({ sheet, columns }, user, index) {
+    const column = columnLetter(columns.email);
+    const rows = await readSheet(sheet, `${column}:${column}`);
+    const ownRows = rows.flatMap(([email], i) => (email === user.email ? i : []));
+    return ownRows[toIndex(index)] ?? fail(400, 'Érvénytelen index');
+}
+
+async function addItem(kind, body, user) {
+    await appendRecords(kind.sheet, kind.columns, toItemRecord(kind, body, user));
+    await updateStreak(user);
+    return { message: 'Sikeres hozzáadás! (Streak frissítve)' };
+}
+
+async function editItem(kind, body, user) {
+    const { sheet, columns, label } = kind;
+    const record = toItemRecord(kind, body, user);
+    const index = await findOwnRow(kind, user, body.index);
+    // Csak a szerkeszthető oszlopok (név … jegyzet) változnak, a dátum és az azonosító marad
+    const values = toRow(columns, record).slice(columns.userName, columns.notes + 1);
+    await writeCells({ sheet, index, column: columns.userName, values });
+    return { message: `${label} sikeresen módosítva!` };
+}
+
+async function deleteItem(kind, { index }, user) {
+    await deleteRows(kind.sheet, [await findOwnRow(kind, user, index)]);
+    return { message: `${kind.label} sikeresen törölve!` };
+}
+
+// A régi, azonosító nélküli sörök pótlólag kapnak egyet, és a fogyasztási napló is ehhez igazodik
+async function addMissingBeerIds(rows, user) {
+    const newIds = new Map(); // régi, névből és dátumból képzett azonosító → új
+    const changes = [];
+    rows.forEach((row, index) => {
+        if (row[BEER.email] !== user.email || row[BEER.id]) return;
+        row[BEER.id] = newId();
+        newIds.set(`user-${(row[BEER.beerName] || '').replace(/\s+/g, '-')}-${row[BEER.date] || ''}`, row[BEER.id]);
+        changes.push({ sheet: SHEET.beers, index, column: BEER.id, values: [text(row[BEER.id])] });
+    });
+    if (changes.length === 0) return;
+
+    const consumptions = await readSheet(SHEET.consumptions, allColumns(CONSUMPTION));
+    consumptions.forEach((row, index) => {
+        const id = row[CONSUMPTION.email] === user.email && newIds.get(row[CONSUMPTION.beerId]);
+        if (id) changes.push({ sheet: SHEET.consumptions, index, column: CONSUMPTION.beerId, values: [text(id)] });
+    });
+    await writeCells(...changes);
+}
+
+// --- Importálás ---
+// Bármilyen dátumforma (ISO, "2024. 01. 15.", Excel-sorszám) → "2024-01-15", felismerhetetlennél ''
+function toDay(value) {
+    if (typeof value === 'number') {
+        const date = new Date(Date.UTC(1899, 11, 30) + value * 24 * 60 * MINUTE);
+        return isNaN(date) ? '' : date.toISOString().slice(0, 10);
+    }
+    const [, year, month, day] = /^\s*(\d{4})\D{1,3}(\d{1,2})\D{1,3}(\d{1,2})(?!\d)/.exec(value ?? '') || [];
+    const date = year && `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+    return date && !isNaN(new Date(date)) ? date : '';
+}
+
+function selectNewItems(kind, items, existingRows, user) {
+    const { columns, nameField, groupField, defaults } = kind;
+    const fingerprint = (date, name, group, score) =>
+        [toDay(date), name, group, score]
+            .map((part) =>
+                String(part ?? '')
+                    .trim()
+                    .toLowerCase()
+            )
+            .join('|');
+
+    const known = new Set(
+        existingRows
+            .filter((row) => row[columns.email] === user.email)
+            .map((row) =>
+                fingerprint(
+                    row[columns.date],
+                    row[columns[nameField]],
+                    row[columns[groupField]],
+                    toNumber(row[columns.totalScore])
+                )
+            )
+    );
+    const result = { records: [], duplicates: 0, nameless: 0 };
+    for (const imported of items) {
+        if (!String(imported?.[nameField] ?? '').trim()) {
+            result.nameless++;
+            continue;
+        }
+        const item = { ...imported };
+        for (const [field, value] of Object.entries(defaults)) item[field] ||= value;
+        const day = toDay(item.date);
+        const date = day ? `${day} 12:00:00` : timestamp();
+        const key = fingerprint(date, item[nameField], item[groupField], rate(item).totalScore);
+        if (known.has(key)) {
+            result.duplicates++;
+            continue;
+        }
+        known.add(key);
+        result.records.push(toItemRecord(kind, item, user, date));
+    }
+    return result;
+}
+
+// --- Ötletek és ajánlások ---
+const VOTABLE = {
+    idea: { sheet: SHEET.ideas, columns: IDEA, isHeader: (row) => IDEA_HEADERS.includes(row[0]) },
+    recommendation: { sheet: SHEET.recommendations, columns: RECOMMENDATION, isHeader: (row, index) => index === 0 }
+};
+const REPORTABLE = {
+    Sör: { ...ITEMS.beer, isHeader: (row, index) => index === 0 },
+    Ital: { ...ITEMS.drink, isHeader: (row, index) => index === 0 },
+    Ötlet: { ...VOTABLE.idea, nameField: 'text' },
+    Ajánlás: { ...VOTABLE.recommendation, nameField: 'itemName' }
+};
+
+async function getContentRow({ sheet, columns, isHeader }, rawIndex) {
+    const index = toIndex(rawIndex);
+    const row = (await readSheet(sheet, allColumns(columns)))[index];
+    if (!row?.length || isHeader(row, index)) fail(404, 'A keresett tartalom nem található.');
+    return { index, row };
+}
+
+async function getOwnRecommendation(rawIndex, user) {
+    const { index, row } = await getContentRow(VOTABLE.recommendation, rawIndex);
+    if (row[RECOMMENDATION.email] !== user.email) fail(403, 'Csak a saját ajánlásodat módosíthatod vagy törölheted!');
+    return index;
+}
+
+// Az összes tartalom a hozzá tartozó szavazatokkal és a beküldő rangjával, a legnépszerűbb elöl
+async function listContent({ sheet, columns, isHeader }, user, toClient) {
+    const [rows, users] = await readSheets([sheet, allColumns(columns)], [SHEET.users, allColumns(USER)]);
+    const badges = new Map(users.map((row) => [row[USER.email], row[USER.badge] || '']));
+    return rows
+        .flatMap((row, index) => {
+            if (row.length === 0 || isHeader(row, index)) return [];
+            const email = row[columns.email] || '';
+            return {
+                ...toClient(row, index, { badge: badges.get(email) || '', email }),
+                isMine: email === user.email,
+                voteCount: toNumber(row[columns.votes]),
+                hasVoted: parseList(row[columns.voters]).includes(user.email)
+            };
+        })
+        .sort((a, b) => b.voteCount - a.voteCount);
+}
+
+// --- Fiók törlése ---
+// Mely munkalap mely oszlopaiban azonosítja e-mail-cím a felhasználót
+const PERSONAL_DATA = [
+    { sheet: SHEET.users, emails: [USER.email] },
+    { sheet: SHEET.beers, emails: [BEER.email] },
+    { sheet: SHEET.drinks, emails: [DRINK.email] },
+    { sheet: SHEET.ideas, emails: [IDEA.email], votes: IDEA },
+    { sheet: SHEET.recommendations, emails: [RECOMMENDATION.email], votes: RECOMMENDATION },
+    { sheet: SHEET.consumptions, emails: [CONSUMPTION.email] },
+    { sheet: SHEET.tickets, emails: [TICKET.email] },
+    { sheet: SHEET.reports, emails: [REPORT.reporter, REPORT.reportedUser] },
+    { sheet: SHEET.winners, emails: [WINNER.email] },
+    { sheet: SHEET.beerpong, emails: [BEERPONG.email] }
+];
+
+// A felhasználó szavazatának visszavonása egy másik felhasználó tartalmáról
+function withdrawVoteRequest(sheetId, columns, row, rowIndex, email) {
+    const voters = parseList(row[columns.voters]);
+    if (!voters.includes(email)) return [];
+    const votes = Math.max(0, toNumber(row[columns.votes]) - 1);
+    const remaining = JSON.stringify(voters.filter((voter) => voter !== email));
+    const values = [{ numberValue: votes }, { stringValue: remaining }].map((value) => ({ userEnteredValue: value }));
+    return {
+        updateCells: {
+            start: { sheetId, rowIndex, columnIndex: columns.votes },
+            rows: [{ values }],
+            fields: 'userEnteredValue'
+        }
+    };
+}
+
+// --- Sörpong ---
+async function readBeerpong() {
+    try {
+        return await readSheet(SHEET.beerpong, allColumns(BEERPONG));
+    } catch (error) {
+        if (!/Unable to parse range/i.test(error.message)) throw error;
+        return fail(
+            500,
+            `A(z) '${SHEET.beerpong}' munkalap nem található! Hozd létre a Google Táblázatban (üresen is elég).`,
+            { missingSheet: true }
+        );
+    }
+}
+const isBeerpongRecord = (row, user, type, id) =>
+    row[BEERPONG.email] === user.email && row[BEERPONG.type] === type && row[BEERPONG.id] === String(id);
+
+// --- Eredmények: a feltételek a kliens (js.js) ACHIEVEMENTS listájával egyeznek ---
+const SECRET_ACHIEVEMENT = 'easter_pince_titka';
+const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'];
+
+// Rang → hány eredmény kell hozzá
+const BADGES = { Kezdő: 0, Lelkes: 5, Haladó: 10, Ínyenc: 20, Szakértő: 35, Mester: 50, Legenda: 75 };
+
+function getReachedAchievements(beers, drinks) {
+    const all = [...beers, ...drinks];
+    const some = (matches) => all.some(matches);
+    const beerTypes = (pattern) => beers.filter(({ type }) => pattern.test(type)).length;
+    const categories = (...names) => drinks.filter(({ category }) => names.includes(category)).length;
+    const average = all.reduce((sum, { avg }) => sum + avg, 0) / (all.length || 1);
+
+    const rules = {
+        ...Object.fromEntries([1, 5, 10, 25, 50, 100].map((count) => [`cnt_${count}`, beers.length >= count])),
+        ...Object.fromEntries([1, 10, 50].map((count) => [`drk_${count}`, drinks.length >= count])),
+        ...Object.fromEntries([10, 50, 200].map((count) => [`total_${count}`, all.length >= count])),
+        score_max: some(({ avg }) => avg >= 10),
+        score_min: some(({ avg }) => avg > 0 && avg < 2),
+        score_perf_look: some(({ look }) => look === 10),
+        score_perf_smell: some(({ smell }) => smell === 10),
+        score_perf_taste: some(({ taste }) => taste === 10),
+        avg_high: all.length > 5 && average > 8,
+        avg_low: all.length > 5 && average < 4,
+        precision: some(({ avg }) => avg % 1 !== 0),
+        type_ipa: beerTypes(/ipa/i) >= 3,
+        type_lager: beerTypes(/lager|pils/i) >= 5,
+        type_stout: beerTypes(/stout|porter|barna/i) >= 3,
+        type_fruit: beerTypes(/gyüm|meggy|málna/i) >= 3,
+        type_biza: beerTypes(/búza|wheat|weiss/i) >= 3,
+        cat_wine: categories('Bor') >= 3,
+        cat_spirit: categories(...SPIRITS) >= 5,
+        type_cocktail: categories('Koktél') >= 3,
+        type_champagne: categories('Pezsgő') >= 3,
+        type_alcohol_free: all.filter(({ type }) => type === 'Nem alkoholos').length >= 3
+    };
+    return Object.keys(rules).filter((id) => rules[id]);
+}
+
+const userActions = {
+    // --- Fiók ---
+    async REFRESH_USER_DATA(body, user) {
+        const { streak, achievements, badge, settings } = toClientUser((await getOwnAccount(user)).row);
+        return { streak, achievements, badge, settings };
+    },
+
+    async CHANGE_PASSWORD({ oldPassword, newPassword }, user) {
+        if (!oldPassword || !newPassword) fail(400, 'Minden mező kitöltése kötelező!');
+        requireStrongPassword(newPassword);
+        const clearAttempts = limitAttempts('password', user.email, 10);
+        const { index, row } = await getOwnAccount(user);
+        if (!(await matchesHash(oldPassword, row[USER.password]))) fail(401, 'A jelenlegi jelszó hibás.');
+        clearAttempts();
+        row[USER.password] = await hash(newPassword);
+        await updateUser(index, USER.password, row[USER.password]);
+        accounts = { loadedAt: 0 };
+        // A többi eszköz kilép, ez a böngésző az új tokennel bejelentkezve marad
+        return { message: 'Jelszó sikeresen módosítva!', token: createSession(row) };
+    },
+
+    async MANAGE_2FA({ subAction, code, secret }, user) {
+        if (subAction === 'GENERATE') {
+            const newSecret = authenticator.generateSecret(20);
+            const qrCode = await QRCode.toDataURL(authenticator.keyuri(user.email, 'SorTablazat', newSecret));
+            return { secret: newSecret, qrCode };
+        }
+        if (subAction === 'ENABLE') {
+            if (!/^[A-Z2-7]{16,64}$/.test(secret) || !isValid2FACode(code, secret)) {
+                fail(400, 'Hibás kód! Próbáld újra.');
+            }
+            const { index, row } = await getOwnAccount(user);
+            if (isTrue(row[USER.twoFactorEnabled])) fail(409, 'A 2FA már be van kapcsolva. Előbb kapcsold ki!');
+            await updateUser(index, USER.twoFactorSecret, text(encrypt2FASecret(secret)), 'TRUE');
+            return { message: '2FA sikeresen bekapcsolva!' };
+        }
+        if (subAction === 'DISABLE') {
+            const { index, row } = await getOwnAccount(user);
+            if (isTrue(row[USER.twoFactorEnabled])) {
+                // Elveszett telefon esetén a helyreállító kód is jó
+                const input = String(code ?? '').trim();
+                if (!input)
+                    fail(400, 'A kikapcsoláshoz add meg a 2FA kódot! (Ha nem látod a mezőt, frissítsd az oldalt.)');
+                const clearAttempts = limitAttempts('2fa-ki', user.email, 5);
+                const isValid =
+                    isValid2FACode(input, decrypt2FASecret(row[USER.twoFactorSecret])) ||
+                    (await matchesHash(input.toUpperCase(), row[USER.recoveryCode]));
+                if (!isValid) fail(400, 'Hibás kód! A 2FA bekapcsolva maradt.');
+                clearAttempts();
+            }
+            await updateUser(index, USER.twoFactorSecret, '', 'FALSE');
+            return { message: '2FA kikapcsolva.' };
+        }
+        return fail(400, 'Ismeretlen művelet.');
+    },
+
+    async LINK_GOOGLE_ACCOUNT({ token }, user) {
+        const { googleId } = await verifyGoogleToken(token);
+        const { rows, index } = await getOwnAccount(user);
+        const isTaken = rows.some((row, i) => i !== index && row[USER.googleId] === googleId);
+        if (isTaken) fail(409, 'Ez a Google fiók már foglalt!');
+        await updateUser(index, USER.googleId, text(googleId));
+        return { message: 'Sikeres összekötés! 🎉' };
+    },
+
+    async UNLINK_GOOGLE_ACCOUNT(body, user) {
+        const { index, row } = await getOwnAccount(user);
+        if (!row[USER.googleId]) fail(400, 'Nincs Google fiók összekötve!');
+        await updateUser(index, USER.googleId, '');
+        return { message: 'Google fiók kapcsolat sikeresen bontva! 🔌' };
+    },
+
+    async SAVE_SETTINGS({ settings }, user) {
+        if (!isPlainObject(settings)) fail(400, 'Nincs beállítás adat.');
+        const cell = jsonText(settings, LONG_TEXT);
+        const { index } = await getOwnAccount(user);
+        await updateUser(index, USER.settings, cell);
+        return { message: 'Beállítások mentve.' };
+    },
+
+    // Az eredményeket a szerver számolja a felhasználó tételeiből; a kliens csak jelzi, hogy ideje ellenőrizni.
+    // Kivétel a titkos eredmény: azt a böngészőben lehet megfejteni, ezért csak a kliens tud róla.
+    async UPDATE_ACHIEVEMENTS({ achievements, badge }, user) {
+        const [users, beerRows, drinkRows] = await readSheets(
+            [SHEET.users, allColumns(USER)],
+            [SHEET.beers, allColumns(BEER)],
+            [SHEET.drinks, allColumns(DRINK)]
+        );
+        const index = users.findIndex((row) => row[USER.email] === user.email);
+        if (index === -1) fail(404, 'Felhasználó nem található.');
+        const row = users[index];
+        const own = (columns, rows) =>
+            rows.filter((item) => item[columns.email] === user.email).map((item) => toItem(columns, item));
+
+        const stored = readAchievements(row);
+        const earned = Array.isArray(stored?.unlocked) ? stored.unlocked : []; // ami egyszer megvan, törlés után is marad
+        const reached = getReachedAchievements(own(BEER, beerRows), own(DRINK, drinkRows));
+        const claimed = Array.isArray(achievements?.unlocked) ? achievements.unlocked : [];
+        if (claimed.some((item) => item?.id === SECRET_ACHIEVEMENT)) reached.push(SECRET_ACHIEVEMENT);
+        const fresh = reached.filter((id) => !earned.some((item) => item.id === id));
+        const saved = { ...stored, unlocked: [...earned, ...fresh.map((id) => ({ id, date: localDate() }))] };
+
+        const storedBadge = row[USER.badge] || '';
+        const newBadge = String(badge ?? storedBadge);
+        const isReachedBadge = saved.unlocked.length >= BADGES[newBadge];
+        if (newBadge && newBadge !== storedBadge && !isReachedBadge) fail(403, 'Ezt a rangot még nem érted el!');
+
+        if (fresh.length > 0 || newBadge !== storedBadge) {
+            await updateUser(index, USER.achievements, jsonText(saved, 2 * LONG_TEXT), text(newBadge, 50));
+        }
+        return { message: 'Achievements sikeresen mentve!', achievements: saved, badge: newBadge };
+    },
+
+    // Minden munkalap egyetlen, oszthatatlan művelettel tisztul: félig törölt fiók nem maradhat
+    async DELETE_USER(body, { email }) {
+        const sheetIds = await readSheetIds();
+        const targets = PERSONAL_DATA.filter(({ sheet }) => sheetIds.has(sheet));
+        const contents = await readSheets(
+            ...targets.map(({ sheet, emails, votes }) => {
+                const lastColumn = Math.max(...emails, votes?.voters ?? 0);
+                return [sheet, `A:${columnLetter(lastColumn)}`];
+            })
+        );
+
+        const requests = targets.flatMap(({ sheet, emails, votes }, i) => {
+            const sheetId = sheetIds.get(sheet);
+            const rows = contents[i];
+            const withdrawn = votes ? rows.flatMap((row, n) => withdrawVoteRequest(sheetId, votes, row, n, email)) : [];
+            const ownRows = rows.flatMap((row, n) => (emails.some((column) => row[column] === email) ? n : []));
+            return [...withdrawn, ...deleteRowRequests(sheetId, ownRows)];
+        });
+        if (requests.length > 0) await applyRequests(requests);
+        accounts = { loadedAt: 0 };
+        return { message: 'Fiók, adatok, ajánlások és leadott szavazatok sikeresen törölve.' };
+    },
+
+    // --- Sörök és italok ---
+    async GET_USER_BEERS(body, user) {
+        const rows = await readSheet(SHEET.beers, allColumns(BEER));
+        await addMissingBeerIds(rows, user);
+        return rows.filter((row) => row[BEER.email] === user.email).map((row) => toItem(BEER, row));
+    },
+    async GET_USER_DRINKS(body, user) {
+        const rows = await readSheet(SHEET.drinks, allColumns(DRINK));
+        return rows.filter((row) => row[DRINK.email] === user.email).map((row) => toItem(DRINK, row));
+    },
+    ADD_USER_BEER: (body, user) => addItem(ITEMS.beer, body, user),
+    ADD_USER_DRINK: (body, user) => addItem(ITEMS.drink, body, user),
+    EDIT_USER_BEER: (body, user) => editItem(ITEMS.beer, body, user),
+    EDIT_USER_DRINK: (body, user) => editItem(ITEMS.drink, body, user),
+    DELETE_USER_BEER: (body, user) => deleteItem(ITEMS.beer, body, user),
+    DELETE_USER_DRINK: (body, user) => deleteItem(ITEMS.drink, body, user),
+
+    async IMPORT_USER_DATA({ beers, drinks }, user) {
+        const kinds = [ITEMS.beer, ITEMS.drink];
+        const lists = [beers, drinks].map((list) => (Array.isArray(list) ? list : []));
+        const count = lists[0].length + lists[1].length;
+        if (count === 0) fail(400, 'Nincs importálható adat!');
+        if (count > MAX_IMPORT_ROWS) fail(400, `Egyszerre legfeljebb ${MAX_IMPORT_ROWS} tétel importálható!`);
+
+        const existing = await readSheets(...kinds.map(({ sheet, columns }) => [sheet, allColumns(columns)]));
+        const results = kinds.map((kind, i) => selectNewItems(kind, lists[i], existing[i], user));
+        for (const [i, { records }] of results.entries()) {
+            if (records.length > 0) await appendRecords(kinds[i].sheet, kinds[i].columns, ...records);
+        }
+
+        const [beer, drink] = results;
+        const nameless = beer.nameless + drink.nameless;
+        return {
+            message:
+                `Sikeres importálás! (+${beer.records.length} sör, +${drink.records.length} ital). ` +
+                `${beer.duplicates + drink.duplicates} duplikáció átugorva.` +
+                (nameless ? ` ${nameless} sor kimaradt, mert nincs neve.` : '')
+        };
+    },
+
+    // --- Fogyasztási napló ---
+    async ADD_CONSUMPTION({ beerId, beerName, qty, dlPerGlass }, user) {
+        const glasses = Number(qty);
+        const size = toNumber(dlPerGlass);
+        if (!Number.isInteger(glasses) || glasses < 1 || glasses > 100 || size <= 0 || size > 100) {
+            fail(400, 'Érvénytelen mennyiség!');
+        }
+        const ownBeers = (await readSheet(SHEET.beers, allColumns(BEER))).filter(
+            (row) => row[BEER.email] === user.email
+        );
+        const beer =
+            ownBeers.find((row) => beerId && row[BEER.id] === String(beerId)) ||
+            ownBeers.find((row) => row[BEER.beerName] === beerName);
+        if (!beer) fail(403, 'Ez a sör nem a te listádban szerepel.');
+
+        const entry = {
+            date: timestamp(),
+            email: text(user.email),
+            beerName: text(beer[BEER.beerName]),
+            beerId: text(beer[BEER.id] || beerId),
+            qty: glasses,
+            dlPerGlass: size,
+            totalDl: Math.round(glasses * size * 10) / 10,
+            abv: toNumber(beer[BEER.beerPercentage])
+        };
+        await appendRecords(SHEET.consumptions, CONSUMPTION, entry);
+        return { message: 'Fogyasztás rögzítve!' };
+    },
+
+    async GET_CONSUMPTIONS(body, user) {
+        const rows = await readSheet(SHEET.consumptions, allColumns(CONSUMPTION));
+        const entries = rows
+            .filter((row) => row[CONSUMPTION.email] === user.email)
+            .map((row) => ({
+                date: row[CONSUMPTION.date],
+                beerName: row[CONSUMPTION.beerName],
+                beerId: row[CONSUMPTION.beerId],
+                qty: toNumber(row[CONSUMPTION.qty]),
+                dlPerGlass: toNumber(row[CONSUMPTION.dlPerGlass]),
+                totalDl: toNumber(row[CONSUMPTION.totalDl]),
+                abv: toNumber(row[CONSUMPTION.abv])
+            }));
+        const map = {};
+        for (const { beerId, qty, totalDl } of entries) {
+            map[beerId] ??= { count: 0, totalDl: 0 };
+            map[beerId].count += qty;
+            map[beerId].totalDl += totalDl;
+        }
+        return { map, entries };
+    },
+
+    // --- Ötletláda ---
+    async SUBMIT_IDEA({ ideaText, isAnonymous }, user) {
+        const idea = {
+            submitter: isAnonymous ? 'Anonymous' : text(user.name),
+            text: text(ideaText, LONG_TEXT) || fail(400, 'Az ötlet nem lehet üres!'),
+            timestamp: timestamp(),
+            status: IDEA_WAITING,
+            date: localDate(),
+            email: text(user.email) // névtelen ötletnél is kell, hogy a beküldő törölhesse
+        };
+        await appendRecords(SHEET.ideas, IDEA, idea);
+        return { message: 'Köszönjük az ötleted! 💡' };
+    },
+
+    GET_ALL_IDEAS: (body, user) =>
+        listContent(VOTABLE.idea, user, (row, index, { badge, email }) => {
+            const submitter = row[IDEA.submitter] || 'Névtelen';
+            return {
+                index,
+                submitter,
+                idea: row[IDEA.text] || 'Nincs szöveg',
+                timestamp: row[IDEA.timestamp] || '',
+                status: row[IDEA.status] || IDEA_WAITING,
+                date: row[IDEA.date] || '',
+                email: user.isAdmin ? email : undefined,
+                badge: submitter === 'Anonymous' ? '' : badge
+            };
+        }),
+
+    // A kliens a saját, még meg nem valósított ötletei közti sorszámot küldi
+    async DELETE_USER_IDEA({ index }, user) {
+        const rows = await readSheet(SHEET.ideas, allColumns(IDEA));
+        const ownPending = rows.flatMap((row, i) =>
+            i > 0 && row[IDEA.email] === user.email && row[IDEA.status] !== IDEA_DONE ? i : []
+        );
+        const target = ownPending[toIndex(index)] ?? fail(400, 'Érvénytelen index vagy már nem törölhető!');
+        await deleteRows(SHEET.ideas, [target]);
+        return { message: 'Ötlet és a hozzá tartozó szavazatok sikeresen törölve!' };
+    },
+
+    // --- Ajánlások ---
+    async ADD_RECOMMENDATION({ itemName, itemType, category, description, isAnonymous }, user) {
+        if (!itemName || !itemType) fail(400, 'Név és típus kötelező!');
+        const recommendation = {
+            date: timestamp(),
+            name: text(user.name),
+            email: text(user.email),
+            itemName: text(itemName),
+            itemType: text(itemType),
+            description: text(description, LONG_TEXT),
+            anonymous: isAnonymous ? 'TRUE' : 'FALSE',
+            category: text(category || 'Egyéb'),
+            edited: 'FALSE'
+        };
+        await appendRecords(SHEET.recommendations, RECOMMENDATION, recommendation);
+        return { message: 'Ajánlás sikeresen beküldve! 📢' };
+    },
+
+    GET_RECOMMENDATIONS: (body, user) =>
+        listContent(VOTABLE.recommendation, user, (row, originalIndex, { badge }) => {
+            const isAnon = isTrue(row[RECOMMENDATION.anonymous]);
+            return {
+                originalIndex,
+                date: (row[RECOMMENDATION.date] || '').slice(0, 10),
+                submitter: isAnon ? 'Anonymus 🕵️' : row[RECOMMENDATION.name] || 'Ismeretlen',
+                badge: isAnon ? '' : badge,
+                itemName: row[RECOMMENDATION.itemName],
+                type: row[RECOMMENDATION.itemType],
+                description: row[RECOMMENDATION.description] || '',
+                isAnon,
+                category: row[RECOMMENDATION.category] || 'Egyéb',
+                isEdited: isTrue(row[RECOMMENDATION.edited])
+            };
+        }),
+
+    async EDIT_RECOMMENDATION({ originalIndex, itemName, itemType, category, description, isAnonymous }, user) {
+        if (!itemName || !itemType) fail(400, 'Név és típus kötelező!');
+        const values = [
+            text(itemName),
+            text(itemType),
+            text(description, LONG_TEXT),
+            isAnonymous ? 'TRUE' : 'FALSE',
+            text(category || 'Egyéb'),
+            'TRUE' // módosítva
+        ];
+        const index = await getOwnRecommendation(originalIndex, user);
+        await writeCells({ sheet: SHEET.recommendations, index, column: RECOMMENDATION.itemName, values });
+        return { message: 'Ajánlás sikeresen módosítva!' };
+    },
+
+    async DELETE_USER_RECOMMENDATION({ originalIndex }, user) {
+        await deleteRows(SHEET.recommendations, [await getOwnRecommendation(originalIndex, user)]);
+        return { message: 'Ajánlás és a hozzá tartozó szavazatok sikeresen törölve!' };
+    },
+
+    // --- Szavazás és jelentés ---
+    async VOTE_CONTENT({ type, index: rawIndex, isUpvote }, user) {
+        const target = Object.hasOwn(VOTABLE, type) ? VOTABLE[type] : fail(400, 'Ismeretlen típus');
+        const { sheet, columns } = target;
+        const { index, row } = await getContentRow(target, rawIndex);
+        const voters = parseList(row[columns.voters]);
+        const hasVoted = voters.includes(user.email);
+        const voted = typeof isUpvote === 'boolean' ? isUpvote : !hasVoted; // ismételt kérés sem fordítja vissza
+        const currentCount = toNumber(row[columns.votes]);
+        if (voted === hasVoted) return { message: 'Szavazat rögzítve', newCount: currentCount, voted };
+
+        const newCount = Math.max(0, currentCount + (voted ? 1 : -1));
+        const newVoters = voted ? [...voters, user.email] : voters.filter((email) => email !== user.email);
+        await writeCells({ sheet, index, column: columns.votes, values: [newCount, jsonText(newVoters)] });
+        return { message: 'Szavazat rögzítve', newCount, voted };
+    },
+
+    async REPORT_CONTENT({ type, contentId, reason }, user) {
+        if (!String(reason ?? '').trim()) fail(400, 'Indoklás kötelező!');
+        const target = Object.hasOwn(REPORTABLE, type) ? REPORTABLE[type] : fail(400, 'Ismeretlen tartalom típus!');
+        const { index, row } = await getContentRow(target, contentId);
+        const reportedUser = row[target.columns.email] || fail(404, 'A jelentett felhasználó nem található.');
+        const excerpt = String(row[target.columns[target.nameField]] || '').slice(0, 150);
+        const report = {
+            date: new Date().toLocaleString('hu-HU', { timeZone: TIME_ZONE }),
+            reporter: text(user.email),
+            type,
+            content: text(`#${index} – ${excerpt}`),
+            reportedUser: text(reportedUser),
+            reason: text(reason, LONG_TEXT),
+            status: 'Nyitott'
+        };
+        await appendRecords(SHEET.reports, REPORT, report);
+        return { message: 'Jelentés elküldve a moderátoroknak. Köszönjük az éberséget! 🛡️' };
+    },
+
+    // --- Toplista és nyilvános profil ---
+    async GET_LEADERBOARD(body, user) {
+        const [users, ratingsOf] = await Promise.all([readUsers(), loadRatings()]);
+        const leaderboard = users
+            .filter((row) => row[USER.name] && row[USER.email]?.includes('@'))
+            .filter((row) => !isTrue(row[USER.banned]) && isProfilePublic(row))
+            .map((row) => ({
+                publicId: getPublicId(row[USER.email]),
+                name: row[USER.name],
+                badge: row[USER.badge] || '',
+                ...summarizeProfile(row, ratingsOf(row[USER.email])),
+                isMe: row[USER.email] === user.email
+            }))
+            .filter(({ totalCount }) => totalCount > 0)
+            .sort((a, b) => b.totalCount - a.totalCount || b.avgScore - a.avgScore);
+        return { leaderboard };
+    },
+
+    async GET_PUBLIC_PROFILE({ publicId }, user) {
+        if (!publicId) fail(400, 'Hiányzó profil azonosító.');
+        const [users, ratingsOf] = await Promise.all([readUsers(), loadRatings()]);
+        const row = users.find((r) => r[USER.email]?.includes('@') && getPublicId(r[USER.email]) === publicId);
+        if (!row || isTrue(row[USER.banned])) fail(404, 'A profil nem található.');
+        const isMe = row[USER.email] === user.email;
+        const isPublic = isProfilePublic(row);
+        if (!isPublic && !isMe) fail(403, 'Ez a profil privát. 🔒'); // a tulajdonosa előnézetben láthatja
+
+        const ratings = ratingsOf(row[USER.email]);
+        const beers = ratings.filter(({ kind }) => kind === 'beer');
+        const drinks = ratings.filter(({ kind }) => kind === 'drink');
+        const topThree = (list) =>
+            [...list]
+                .sort((a, b) => b.avg - a.avg)
+                .slice(0, 3)
+                .map(({ name, type, avg }) => ({ name, type: type || 'N/A', avg }));
+        const firstDate = ratings
+            .map(({ date }) => date)
+            .filter(Boolean)
+            .sort()[0];
+        return {
+            name: row[USER.name],
+            badge: row[USER.badge] || '',
+            isMe,
+            isPublic,
+            stats: {
+                ...summarizeProfile(row, ratings),
+                favType: mostCommon(beers.map(({ type }) => type)),
+                favLocation: mostCommon(beers.map(({ location }) => location)),
+                firstDate: firstDate?.slice(0, 10) ?? null
+            },
+            topBeers: topThree(beers),
+            topDrinks: topThree(drinks)
+        };
+    },
+
+    // --- Sörpong: mindenki csak a saját sorait éri el ---
+    async BEERPONG_GET(body, user) {
+        const result = { roster: null, games: [], tournaments: [] };
+        const seen = new Set();
+        for (const row of await readBeerpong()) {
+            const type = row[BEERPONG.type];
+            const key = `${type} ${row[BEERPONG.id]}`;
+            const data = row[BEERPONG.email] === user.email && !seen.has(key) && parseJson(row[BEERPONG.data], null);
+            if (!data) continue;
+            seen.add(key);
+            if (type === 'roster') result.roster = data;
+            else if (type === 'game') result.games.push(data);
+            else if (type === 'tournament') result.tournaments.push(data);
+        }
+        return result;
+    },
+
+    // Meglévő azonosítónál felülír, így az ismételten elküldött mentés sem duplikál
+    async BEERPONG_SAVE({ type, id, data }, user) {
+        if (!['roster', 'game', 'tournament'].includes(type)) fail(400, 'Ismeretlen sörpong adattípus!');
+        if (!data || typeof data !== 'object') fail(400, 'Hiányzó vagy hibás adat!');
+        const recordId = String(id || (type === 'roster' ? 'roster' : Date.now()));
+        const record = {
+            email: text(user.email),
+            type,
+            id: text(recordId),
+            date: timestamp(),
+            data: jsonText(data)
+        };
+        const index = (await readBeerpong()).findIndex((row) => isBeerpongRecord(row, user, type, recordId));
+        if (index === -1) await appendRecords(SHEET.beerpong, BEERPONG, record);
+        else await writeCells({ sheet: SHEET.beerpong, index, column: 0, values: toRow(BEERPONG, record) });
+        return { message: 'Sörpong adat mentve! 🏓', id: recordId };
+    },
+
+    async BEERPONG_DELETE({ type, id }, user) {
+        if (!['game', 'tournament'].includes(type) || !id) fail(400, 'Hiányzó vagy hibás törlési adatok!');
+        const indexes = (await readBeerpong()).flatMap((row, i) => (isBeerpongRecord(row, user, type, id) ? i : []));
+        if (indexes.length === 0) fail(404, 'A törlendő elem nem található.');
+        await deleteRows(SHEET.beerpong, indexes);
+        return { message: 'Sikeresen törölve! 🗑️' };
+    }
+};
+
+// ============================================================
+// 5/c. ADMIN MŰVELETEK
+// ============================================================
+
+const isClosedReport = (row) => (row[REPORT.status] || '').startsWith(REPORT_CLOSED);
+const closeReport = (index, status) => ({ sheet: SHEET.reports, index, column: REPORT.status, values: [status] });
+
+const adminActions = {
+    async GET_SUPPORT_TICKETS() {
+        const rows = await readSheet(SHEET.tickets, allColumns(TICKET));
+        return rows
+            .flatMap((row, originalIndex) => {
+                if (row.length === 0 || (originalIndex === 0 && row[TICKET.date] === 'Dátum')) return [];
+                const [date, name, email, subject, message, status] = row;
+                return { originalIndex, date, name, email, subject, message, status: status || TICKET_STATUSES[0] };
+            })
+            .reverse();
+    },
+
+    // A kliens a hibajegyek állapotát és a bejelentések elvetését is ezzel küldi
+    async UPDATE_TICKET_STATUS({ originalIndex, newStatus }) {
+        const index = toIndex(originalIndex);
+        if (String(newStatus).startsWith(REPORT_CLOSED)) {
+            await writeCells(closeReport(index, text(newStatus, 50)));
+        } else if (TICKET_STATUSES.includes(newStatus)) {
+            await writeCells({ sheet: SHEET.tickets, index, column: TICKET.status, values: [newStatus] });
+        } else {
+            fail(400, 'Ismeretlen státusz!');
+        }
+        return { message: 'Státusz sikeresen frissítve! ✅' };
+    },
+
+    async UPDATE_IDEA_STATUS({ index: rawIndex, newStatus }) {
+        const { index } = await getContentRow(VOTABLE.idea, rawIndex);
+        const status = text(newStatus, 50) || fail(400, 'Hiányzó státusz!');
+        await writeCells({ sheet: SHEET.ideas, index, column: IDEA.status, values: [status] });
+        return { message: 'Státusz sikeresen frissítve! ✅' };
+    },
+
+    async GET_MODERATION_TASKS() {
+        const rows = await readSheet(SHEET.reports, allColumns(REPORT));
+        return rows
+            .flatMap((row, index) => {
+                if (index === 0 || !row[REPORT.date] || isClosedReport(row)) return [];
+                const [date, reporter, type, content, reportedUser, reason, status] = row;
+                return { index, date, reporter, type, content, reportedUser, reason, status };
+            })
+            .reverse();
+    },
+
+    // Figyelmeztetés; a második még érvényes figyelmeztetés kitiltással jár
+    async WARN_USER({ targetEmail, reportIndex }) {
+        const [users, reports] = await readSheets([SHEET.users, allColumns(USER)], [SHEET.reports, allColumns(REPORT)]);
+        const userIndex = users.findIndex((row) => row[USER.email] === targetEmail);
+        if (userIndex === -1) fail(404, 'Felhasználó nem található.');
+        const report = reportIndex ? toIndex(reportIndex) : null;
+        if (report && isClosedReport(reports[report] || [])) fail(409, 'Ezt a jelentést már lezártad.');
+
+        const expiry = new Date();
+        expiry.setMonth(expiry.getMonth() - WARNING_MONTHS);
+        const warnings = [
+            ...parseList(users[userIndex][USER.warnings]).filter(({ date }) => new Date(date) > expiry),
+            { date: new Date().toISOString(), reason: 'Admin által jóváhagyott jelentés' }
+        ];
+        const isBanned = warnings.length >= WARNINGS_UNTIL_BAN;
+        await writeCells(
+            {
+                sheet: SHEET.users,
+                index: userIndex,
+                column: USER.warnings,
+                values: [jsonText(warnings), isBanned ? 'TRUE' : 'FALSE']
+            },
+            ...(report ? [closeReport(report, `${REPORT_CLOSED} (Büntetve)`)] : [])
+        );
+        accounts = { loadedAt: 0 }; // a kitiltás azonnal életbe lép
+        return {
+            message: isBanned
+                ? 'Figyelmeztetés kiadva. A felhasználó automatikusan KITILTÁSRA került (2/2). 🚫'
+                : 'Figyelmeztetés kiadva.',
+            activeWarnings: warnings.length
+        };
+    }
+};
+
+// ============================================================
+// 6. BELÉPÉSI PONT
+// ============================================================
+
+// A jogosultságot az dönti el, melyik csoportban van a művelet
+async function runAction(req) {
+    const body = isPlainObject(req.body) ? req.body : {};
+    const has = (actions) => Object.hasOwn(actions, body.action);
+
+    if (has(publicActions)) {
+        const ip = req.headers['x-real-ip'] || req.headers['x-forwarded-for']?.split(',')[0] || 'ismeretlen';
+        return publicActions[body.action](body, ip);
+    }
+    if (has(userActions)) return userActions[body.action](body, await requireUser(req));
+    if (has(adminActions)) {
+        const user = await requireUser(req);
+        if (!user.isAdmin) fail(403, 'Nincs jogosultságod ehhez a művelethez. 🚫');
+        return adminActions[body.action](body);
+    }
+    return fail(400, 'Ismeretlen művelet.');
+}
+
 export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
 
-    const { action } = req.body;
-    const { SPREADSHEET_ID, GOOGLE_PRIVATE_KEY, GOOGLE_CLIENT_EMAIL, JWT_SECRET } = process.env;
-
-    if (!SPREADSHEET_ID || !GOOGLE_CLIENT_EMAIL || !GOOGLE_PRIVATE_KEY || !JWT_SECRET) {
-        return res.status(500).json({ error: "Szerveroldali konfigurációs hiba." });
+    const missing = REQUIRED_ENV.filter((name) => !process.env[name]);
+    if (missing.length > 0) {
+        console.error('Hiányzó környezeti változók:', missing.join(', '));
+        return res.status(500).json({ error: 'Szerveroldali konfigurációs hiba.' });
     }
 
+    res.setHeader('Cache-Control', 'no-store');
     try {
-        const auth = new google.auth.GoogleAuth({
-            credentials: { client_email: GOOGLE_CLIENT_EMAIL, private_key: GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n') },
-            scopes: ['https://www.googleapis.com/auth/spreadsheets'],
-        });
-        const sheets = google.sheets({ version: 'v4', auth });
-
-        switch (action) {
-            
-            case 'GET_DATA': {
-                const { pin } = req.body;
-                const correctPin = process.env.ADMIN_PIN;
-
-                if (!correctPin) {
-                    return res.status(500).json({ error: 'Szerver hiba: Nincs beállítva PIN.' });
-                }
-
-                // === BIZTONSÁGI BŐVÍTÉS ===
-                // Ha a PIN hibás, várakoztatjuk a választ 2-3 másodpercig.
-                // Így egy robotnak évekbe telne végigpróbálni az összes kombinációt.
-                if (String(pin).trim() !== String(correctPin).trim()) {
-                    await new Promise(resolve => setTimeout(resolve, 2000)); // 2 másodperc szünet
-                    return res.status(401).json({ error: 'Hibás PIN kód!' });
-                }
-                
-                const adminToken = jwt.sign(
-                    { 
-                        email: 'admin@sortablazat.hu', name: 'Admin', isAdmin: true }, 
-                        process.env.JWT_SECRET, 
-                        { expiresIn: '1d' }
-                );
-
-                // Adatok lekérése (EZ IS MARAD A RÉGI)
-                const sörökResponse = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: ADMIN_BEERS_SHEET });
-                const allRows = sörökResponse.data.values || [];
-                const allBeers = [];
-                allRows.forEach(row => {
-                    const beer1 = transformRowToBeer(row, COL_INDEXES.admin1, 'admin1');
-                    if (beer1) allBeers.push(beer1);
-                    const beer2 = transformRowToBeer(row, COL_INDEXES.admin2, 'admin2');
-                    if (beer2) allBeers.push(beer2);
-                });
-                
-                return res.status(200).json({ beers: allBeers, users: [], adminToken: adminToken });
-            }
-
-            case 'REGISTER_USER': {
-    const { name, email, password } = req.body;
-    if (!name || !email || !password) return res.status(400).json({ error: "Minden mező kitöltése kötelező!" });
-    
-    // Jelszó ellenőrzés
-    const passwordRegex = /^(?=.*[0-9])(?=.*[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]).{8,}$/;
-    if (!passwordRegex.test(password)) {
-        return res.status(400).json({ error: "A jelszó gyenge! (Min. 8 karakter, 1 szám, 1 spec. karakter)" });
-    }
-
-    const users = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: USERS_SHEET });
-    const userExists = users.data.values?.some(row => row[1] === email);
-    if (userExists) return res.status(409).json({ error: "Ez az e-mail cím már regisztrálva van." });
-    
-    const hashedPassword = await bcrypt.hash(password, 10);
-    
-    // --- ÚJ RÉSZ: Helyreállító kód generálás ---
-    // Generálunk egy véletlenszerű 8 karakteres kódot
-    const recoveryCode = Math.random().toString(36).slice(-8).toUpperCase();
-    const hashedRecovery = await bcrypt.hash(recoveryCode, 10); // Ezt is titkosítva mentjük!
-    // -------------------------------------------
-
-    const defaultAchievements = { unlocked: [] };
-    
-    // A táblázatba beírjuk a recovery hash-t is a H oszlopba (index 7)
-    await sheets.spreadsheets.values.append({
-        spreadsheetId: SPREADSHEET_ID,
-        range: USERS_SHEET,
-        valueInputOption: 'USER_ENTERED',
-        // Figyeld a végét: hashedRecovery hozzáadva
-        resource: { values: [[name, email, hashedPassword, '', 'FALSE', JSON.stringify(defaultAchievements), '', hashedRecovery]] },
-    });
-
-    // Visszaküldjük a kódot a felhasználónak (csak most látja utoljára!)
-    return res.status(201).json({ 
-        message: "Sikeres regisztráció!", 
-        recoveryCode: recoveryCode 
-    });
-}
-
-            case 'RESET_PASSWORD': {
-    const { email, recoveryCode, newPassword } = req.body;
-    if (!email || !recoveryCode || !newPassword) return res.status(400).json({ error: "Hiányzó adatok!" });
-
-    // 1. Felhasználó megkeresése
-    const usersResponse = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `${USERS_SHEET}!A:H` });
-    const rows = usersResponse.data.values || [];
-    const rowIndex = rows.findIndex(row => row[1] === email); // 1-es index az email
-
-    if (rowIndex === -1) return res.status(404).json({ error: "Nincs ilyen felhasználó." });
-
-    const userRow = rows[rowIndex];
-    const storedRecoveryHash = userRow[7]; // H oszlop (index 7) a recovery kód
-
-    if (!storedRecoveryHash) return res.status(400).json({ error: "Ehhez a fiókhoz nincs beállítva helyreállító kód." });
-
-    // 2. Kód ellenőrzése
-    const isCodeValid = await bcrypt.compare(recoveryCode, storedRecoveryHash);
-    if (!isCodeValid) return res.status(401).json({ error: "Hibás helyreállító kód!" });
-
-    // 3. Új jelszó mentése
-    const newHashedPassword = await bcrypt.hash(newPassword, 10);
-    
-    // Jelszó frissítése (C oszlop - index 2)
-    const updateRange = `${USERS_SHEET}!C${rowIndex + 1}`;
-    await sheets.spreadsheets.values.update({
-        spreadsheetId: SPREADSHEET_ID,
-        range: updateRange,
-        valueInputOption: 'USER_ENTERED',
-        resource: { values: [[newHashedPassword]] },
-    });
-
-    return res.status(200).json({ message: "Jelszó sikeresen megváltoztatva! Most már beléphetsz." });
-}
-
-            case 'REPORT_CONTENT': {
-                const userData = verifyUser(req);
-                // MÁR NEM kérünk be 'reportedUserEmail'-t a klienstől, csak contentId-t (ami az index)
-                const { type, contentId, reason } = req.body; 
-                
-                if (!reason) return res.status(400).json({ error: "Indoklás kötelező!" });
-                if (contentId === undefined || contentId === null) return res.status(400).json({ error: "Hiányzó tartalom azonosító!" });
-
-                let targetSheet = '';
-                let emailColumn = ''; // A betűjele az oszlopnak, ahol az email van
-
-                // 1. Meghatározzuk, melyik munkalapon kell keresni
-                switch (type) {
-                    case 'Sör': // Vendég Sör Teszt
-                        targetSheet = GUEST_BEERS_SHEET;
-                        emailColumn = 'N'; // N oszlop (13. index)
-                        break;
-                    case 'Ital': // Vendég ital teszt
-                        targetSheet = GUEST_DRINKS_SHEET;
-                        emailColumn = 'N'; // N oszlop (13. index)
-                        break;
-                    case 'Ötlet': // Vendég ötletek
-                        targetSheet = IDEAS_SHEET;
-                        emailColumn = 'F'; // F oszlop (5. index)
-                        break;
-                    case 'Ajánlás': // Vendég sör ajánló
-                        targetSheet = RECOMMENDATIONS_SHEET;
-                        emailColumn = 'C'; // C oszlop (2. index)
-                        break;
-                    default:
-                        return res.status(400).json({ error: "Ismeretlen tartalom típus!" });
-                }
-
-                try {
-                    // 2. Kikeresjük a panaszolt fél e-mail címét a táblázatból
-                    // A Sheets sorok 1-től kezdődnek, a frontend tömb indexe 0-tól.
-                    // Általában: SorIndex = ContentId + 1 
-                    // (Feltételezve, hogy a contentId a tömb indexe, és a sheet 1. sora a fejléc)
-                    const rowIndex = parseInt(contentId) + 1; 
-
-                    const emailRes = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${targetSheet}!${emailColumn}${rowIndex}`
-                    });
-
-                    const foundEmail = emailRes.data.values ? emailRes.data.values[0][0] : null;
-
-                    if (!foundEmail) {
-                        return res.status(404).json({ error: "A jelentett tartalom vagy felhasználó nem található." });
-                    }
-
-                    // 3. Mentés a Jelentések munkalapra
-                    const timestamp = new Date().toLocaleString('hu-HU');
-                    const newRow = [
-                        timestamp,              // A: Dátum
-                        userData.email,         // B: Jelentő
-                        type,                   // C: Típus
-                        contentId,              // D: Tartalom ID (Index)
-                        foundEmail,             // E: Panaszolt fél (MOST KERESTÜK KI)
-                        reason,                 // F: Indok
-                        'Nyitott'               // G: Státusz
-                    ];
-
-                    await sheets.spreadsheets.values.append({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `Jelentések!A:G`,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: [newRow] }
-                    });
-
-                    return res.status(200).json({ message: "Jelentés elküldve a moderátoroknak. Köszönjük az éberséget! 🛡️" });
-
-                } catch (error) {
-                    console.error("Jelentés hiba:", error);
-                    return res.status(500).json({ error: "Szerver hiba a jelentés feldolgozása közben." });
-                }
-            }
-
-            // === MODERÁCIÓS LISTA LEKÉRÉSE (ADMIN) ===
-            case 'GET_MODERATION_TASKS': {
-                const userData = verifyUser(req);
-                if (!userData.isAdmin) return res.status(403).json({ error: "Nincs jogosultságod ehhez a művelethez. 🚫" });
-
-                const reportsRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `Jelentések!A:G` });
-                const reports = (reportsRes.data.values || []).map((row, i) => {
-                    if (i===0 || !row[0]) return null;
-                    return {
-                        index: i, // Sor index
-                        date: row[0],
-                        reporter: row[1],
-                        type: row[2],
-                        content: row[3],
-                        reportedUser: row[4],
-                        reason: row[5],
-                        status: row[6]
-                    };
-                }).filter(r => r && r.status !== 'Lezárva').reverse();
-
-                return res.status(200).json(reports);
-            }
-
-            // === FIGYELMEZTETÉS / KITILTÁS (ADMIN) ===
-            case 'WARN_USER': {
-                const userData = verifyUser(req);
-                if (!userData.isAdmin) return res.status(403).json({ error: "Nincs jogosultságod ehhez a művelethez. 🚫" });
-                const { targetEmail, reportIndex } = req.body; // reportIndex: hogy lezárjuk a jelentést
-
-                // 1. Felhasználó megkeresése
-                const usersRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `${USERS_SHEET}!A:N` });
-                const rows = usersRes.data.values || [];
-                const rowIndex = rows.findIndex(row => row[1] === targetEmail);
-
-                if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található." });
-
-                const userRow = rows[rowIndex];
-                let warnings = [];
-                try {
-                    // M oszlop (index 12) a figyelmeztetések
-                    if (userRow[12]) warnings = JSON.parse(userRow[12]);
-                } catch (e) {}
-
-                // 2. Lejárt figyelmeztetések törlése (TISZTÍTÁS)
-                const now = new Date();
-                const sixMonthsAgo = new Date();
-                sixMonthsAgo.setMonth(now.getMonth() - 6);
-
-                warnings = warnings.filter(w => new Date(w.date) > sixMonthsAgo);
-
-                // 3. Új figyelmeztetés hozzáadása
-                warnings.push({ date: now.toISOString(), reason: "Admin által jóváhagyott jelentés" });
-
-                // 4. Kitiltás ellenőrzése (Ha eléri a 2-t)
-                let isBanned = 'FALSE';
-                let message = "Figyelmeztetés kiadva.";
-                
-                if (warnings.length >= 2) {
-                    isBanned = 'TRUE';
-                    message = "Figyelmeztetés kiadva. A felhasználó automatikusan KITILTÁSRA került (2/2). 🚫";
-                }
-
-                // 5. Adatok mentése (M és N oszlop)
-                const range = `${USERS_SHEET}!M${rowIndex + 1}:N${rowIndex + 1}`;
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: range,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[JSON.stringify(warnings), isBanned]] }
-                });
-
-                // 6. Jelentés lezárása (ha volt kapcsolódó jelentés)
-                if (reportIndex) {
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `Jelentések!G${parseInt(reportIndex) + 1}`,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: [['Lezárva (Büntetve)']] }
-                    });
-                }
-
-                return res.status(200).json({ message, activeWarnings: warnings.length });
-            }
-
-            case 'LOGIN_USER': {
-    const { email, password } = req.body;
-    const usersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: `${USERS_SHEET}!A:O` // Most már A-tól O-ig kérjük
-    });
-    
-    const rows = usersResponse.data.values || [];
-    const rowIndex = rows.findIndex(row => row[1] === email);
-    if (rowIndex === -1) return res.status(401).json({ error: "Hibás e-mail cím vagy jelszó." });
-    
-    const userRow = rows[rowIndex];
-    const isPasswordValid = await bcrypt.compare(password, userRow[2]);
-    if (!isPasswordValid) return res.status(401).json({ error: "Hibás e-mail cím vagy jelszó." });
-
-    if (userRow[13] === 'TRUE') {
-        return res.status(403).json({ error: "A fiókod fel lett függesztve a szabályzat megsértése miatt. 🚫" });
-    }
-
-    // 2FA ellenőrzés (E oszlop - index 4)
-    const is2FAEnabled = userRow[4] === 'TRUE';
-    if (is2FAEnabled) {
-        return res.status(200).json({ 
-            require2fa: true, 
-            tempEmail: email
-        });
-    }
-    
-    // ÚJ: Achievements betöltése (F oszlop - index 5)
-    let achievements = { unlocked: [] };
-    try {
-        if (userRow[5]) {
-            achievements = JSON.parse(userRow[5]);
-        }
-    } catch (e) {
-        console.warn("Achievements parse error:", e);
-    }
-    let settings = {};
-    try { if (userRow[14]) settings = JSON.parse(userRow[14]); } catch (e) {}
-    
-    // ÚJ: Badge betöltése (G oszlop - index 6)
-    const badge = userRow[6] || '';
-    const currentStreak = parseInt(userRow[9]) || 0;
-    const longestStreak = parseInt(userRow[10]) || 0;
-    
-    // Hagyományos belépés
-    const user = { 
-        name: userRow[0], 
-        email: userRow[1], 
-        has2FA: false,
-        achievements: achievements, // ÚJ
-        badge: badge, // ÚJ
-        streak: { current: currentStreak, longest: longestStreak },
-        isGoogleLinked: !!userRow[11],
-        settings: settings
-    };
-    
-    const token = jwt.sign(user, JWT_SECRET, { expiresIn: '1d' });
-    return res.status(200).json({ token, user });
-}
-            case 'VERIFY_2FA_LOGIN': {
-    const { email, token: inputToken } = req.body;
-    
-    const usersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: `${USERS_SHEET}!A:O` 
-    });
-   const rows = usersResponse.data.values || [];
-    const userRow = rows.find(row => row[1] === email);
-    if (!userRow) return res.status(401).json({ error: "Hiba az azonosításban." });
-
-
-    if (userRow[13] === 'TRUE') {
-        return res.status(403).json({ error: "A fiókod fel lett függesztve. 🚫" });
-    }
-
-    const secret = decrypt2FASecret(userRow[3]);
-    const isValid = authenticator.check(inputToken, secret);
-
-    if (!isValid) return res.status(401).json({ error: "Érvénytelen 2FA kód!" });
-
-    // ÚJ: Achievements betöltése
-    let achievements = { unlocked: [] };
-    try {
-        if (userRow[5]) {
-            achievements = JSON.parse(userRow[5]);
-        }
-    } catch (e) {
-        console.warn("Achievements parse error:", e);
-    }
-    let settings = {};
-    try { if (userRow[14]) settings = JSON.parse(userRow[14]); } catch (e) {}
-    
-    const badge = userRow[6] || '';
-    const currentStreak = parseInt(userRow[9]) || 0;
-    const longestStreak = parseInt(userRow[10]) || 0;
-
-const user = { 
-    name: userRow[0], 
-    email: userRow[1], 
-    has2FA: (action === 'VERIFY_2FA_LOGIN' ? true : false), // Vagy ahogy a te kódodban van
-    achievements: achievements,
-    badge: badge,
-    streak: { current: currentStreak, longest: longestStreak },
-    isGoogleLinked: !!userRow[11],
-    settings: settings
-};
-    
-    const jwtToken = jwt.sign(user, JWT_SECRET, { expiresIn: '1d' });
-    return res.status(200).json({ token: jwtToken, user });
-}
-
-            
-
-            case 'MANAGE_2FA': {
-                const userData = verifyUser(req);
-                const { subAction, code, secret } = req.body; // subAction: 'GENERATE', 'ENABLE', 'DISABLE'
-
-                if (subAction === 'GENERATE') {
-                    const newSecret = authenticator.generateSecret();
-                    const otpauth = authenticator.keyuri(userData.email, 'SorTablazat', newSecret);
-                    const qrImageUrl = await QRCode.toDataURL(otpauth);
-                    return res.status(200).json({ secret: newSecret, qrCode: qrImageUrl });
-                }
-
-                if (subAction === 'ENABLE') {
-                    // Ellenőrizzük a kódot a mentés előtt
-                    const isValid = authenticator.check(code, secret);
-                    if (!isValid) return res.status(400).json({ error: "Hibás kód! Próbáld újra." });
-
-                    // Mentés a Sheet-be
-                    const usersResponse = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: USERS_SHEET });
-                    const rows = usersResponse.data.values || [];
-                    const rowIndex = rows.findIndex(row => row[1] === userData.email);
-
-                    if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található." });
-
-                    // D és E oszlop frissítése (index 3 és 4)
-                    // Megjegyzés: A sheets API update range-hez a sor indexét (rowIndex + 1) használjuk.
-                    // A range pl: Felhasználók!D2:E2
-                    const range = `${USERS_SHEET}!D${rowIndex + 1}:E${rowIndex + 1}`;
-                    
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: range,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: [[encrypt2FASecret(secret), 'TRUE']] }
-                    });
-
-                    return res.status(200).json({ message: "2FA sikeresen bekapcsolva!" });
-                }
-
-                if (subAction === 'DISABLE') {
-                     // Kikapcsolás a Sheet-ben
-                    const usersResponse = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: USERS_SHEET });
-                    const rows = usersResponse.data.values || [];
-                    const rowIndex = rows.findIndex(row => row[1] === userData.email);
-
-                    if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található." });
-
-                    const range = `${USERS_SHEET}!D${rowIndex + 1}:E${rowIndex + 1}`;
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: range,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: [['', 'FALSE']] } // Töröljük a kulcsot és FALSE
-                    });
-
-                    return res.status(200).json({ message: "2FA kikapcsolva." });
-                }
-                
-                return res.status(400).json({ error: "Ismeretlen művelet." });
-            }
-
-case 'UPDATE_ACHIEVEMENTS': {
-    const userData = verifyUser(req);
-    const { achievements, badge } = req.body;
-    
-    // Validálás
-    if (!achievements || typeof achievements !== 'object') {
-        return res.status(400).json({ error: "Hibás achievements formátum!" });
-    }
-    
-    // Users tábla lekérése
-    const usersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: `${USERS_SHEET}!A:G` 
-    });
-    
-    const rows = usersResponse.data.values || [];
-    const rowIndex = rows.findIndex(row => row[1] === userData.email);
-    
-    if (rowIndex === -1) {
-        return res.status(404).json({ error: "Felhasználó nem található." });
-    }
-    
-    // JSON stringgé alakítás
-    const achievementsJson = JSON.stringify(achievements);
-    const badgeValue = badge || '';
-    
-    // F és G oszlop frissítése (index 5 és 6)
-    const range = `${USERS_SHEET}!F${rowIndex + 1}:G${rowIndex + 1}`;
-    
-    await sheets.spreadsheets.values.update({
-        spreadsheetId: SPREADSHEET_ID,
-        range: range,
-        valueInputOption: 'USER_ENTERED',
-        resource: { values: [[achievementsJson, badgeValue]] }
-    });
-    
-    return res.status(200).json({ 
-        message: "Achievements sikeresen mentve!",
-        achievements: achievements,
-        badge: badgeValue
-    });
-}
-
-// 5. ÚJ (OPCIONÁLIS): GET_ACHIEVEMENTS - külön lekéréshez ha kell
-case 'GET_ACHIEVEMENTS': {
-    const userData = verifyUser(req);
-    
-    const usersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: `${USERS_SHEET}!A:G` 
-    });
-    
-    const rows = usersResponse.data.values || [];
-    const userRow = rows.find(row => row[1] === userData.email);
-    
-    if (!userRow) {
-        return res.status(404).json({ error: "Felhasználó nem található." });
-    }
-    
-    // Achievements és badge betöltése
-    let achievements = { unlocked: [] };
-    try {
-        if (userRow[5]) {
-            achievements = JSON.parse(userRow[5]);
-        }
-    } catch (e) {
-        console.warn("Achievements parse error:", e);
-    }
-    
-    const badge = userRow[6] || '';
-    
-    return res.status(200).json({ 
-        achievements: achievements,
-        badge: badge
-    });
-}
-            
-            case 'GET_USER_BEERS': {
-    const userData = verifyUser(req);
-    const beersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: GUEST_BEERS_SHEET 
-    });
-    
-    const allRows = beersResponse.data.values || [];
-    
-    // === MIGRÁCIÓ: régi söröknél UUID pótlása ===
-    const oldToNewIdMap = {}; // { 'user-Heineken-2024-01-15': '1720000000000-abc123' }
-    const batchUpdates = [];
-
-    allRows.forEach((row, i) => {
-        if (row[13] === userData.email && !row[14]) {
-            const newId = `${Date.now()}${i}-${Math.random().toString(36).slice(2, 8)}`;
-            const oldFallbackId = `user-${(row[2]||'').replace(/\s+/g,'-')}-${row[0]||''}`;
-            
-            oldToNewIdMap[oldFallbackId] = newId;
-            row[14] = newId;
-
-            batchUpdates.push({
-                range: `${GUEST_BEERS_SHEET}!O${i + 1}`,
-                values: [[newId]]
-            });
-        }
-    });
-
-    // Ha van mit frissíteni
-    if (batchUpdates.length > 0) {
-        // 1. UUID-k mentése a sörökre
-        await sheets.spreadsheets.values.batchUpdate({
-            spreadsheetId: SPREADSHEET_ID,
-            resource: { valueInputOption: 'USER_ENTERED', data: batchUpdates }
-        });
-
-        // 2. Fogyasztásnapló régi ID-k frissítése
-        const consResponse = await sheets.spreadsheets.values.get({
-            spreadsheetId: SPREADSHEET_ID,
-            range: 'Fogyasztás napló!A:H'
-        });
-        const consRows = consResponse.data.values || [];
-        const consBatchUpdates = [];
-
-        consRows.forEach((row, i) => {
-            if (row[1] === userData.email && oldToNewIdMap[row[3]]) {
-                consBatchUpdates.push({
-                    range: `Fogyasztás napló!D${i + 1}`,
-                    values: [[oldToNewIdMap[row[3]]]]
-                });
-            }
-        });
-
-        if (consBatchUpdates.length > 0) {
-            await sheets.spreadsheets.values.batchUpdate({
-                spreadsheetId: SPREADSHEET_ID,
-                resource: { valueInputOption: 'USER_ENTERED', data: consBatchUpdates }
-            });
-        }
-    }
-    // ============================================
-
-    const userBeers = allRows
-        .filter(row => row[13] === userData.email)
-        .map(row => ({
-            id: row[14],
-            date: row[0],
-            beerName: row[2],
-            location: row[3],
-            type: row[4],
-            look: row[5] || 0,
-            smell: row[6] || 0,
-            taste: row[7] || 0,
-            beerPercentage: row[8] || 0,
-            totalScore: row[9] || 0,
-            avg: row[10] || 0,
-            notes: row[11] || ''
-        }));
-
-    return res.status(200).json(userBeers);
-}
-
-            case 'ADD_USER_BEER': {
-                const userData = verifyUser(req);
-                const { beerName, type, location, beerPercentage, look, smell, taste, notes } = req.body;
-                
-                const numLook = parseFloat(look) || 0;
-                const numSmell = parseFloat(smell) || 0;
-                const numTaste = parseFloat(taste) || 0;
-                const numPercentage = parseFloat(beerPercentage) || 0;
-                
-                const totalScore = numLook + numSmell + numTaste;
-                const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-                const beerId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-                
-                // JAVÍTOTT SORREND:
-                const newRow = [
-                new Date().toISOString().replace('T', ' ').substring(0, 19), // A: Dátum
-                userData.name,   // B: Név
-                beerName,        // C: Sör neve
-                location,        // D: Főzési hely
-                type,            // E: Típus
-                look,            // F: Külalak
-                smell,           // G: Illat
-                taste,           // H: Íz
-                // --- ITT VAN A HIBA, EZT KELL CSERÉLNI: ---
-                numPercentage,   // I: Alkohol % (Ide kerüljön a százalék!)
-                totalScore,      // J: Összpontszám (Ide a pontszám!)
-                avgScore,        // K: Átlag (Ide az átlag!)
-                // ------------------------------------------
-                notes || '',     // L: Jegyzetek
-                'Nem',           // M: Jóváhagyva?
-                userData.email,  // N: Email
-                beerId           //O: Stabil ID
-            ];
-                
-                await sheets.spreadsheets.values.append({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: GUEST_BEERS_SHEET,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [newRow] },
-                });
-                await updateUserStreak(sheets, SPREADSHEET_ID, userData.email);
-                return res.status(201).json({ message: "Sikeres hozzáadás! (Streak frissítve)" });
-            }
-
-            case 'CHANGE_PASSWORD': {
-                const userData = verifyUser(req);
-                const { oldPassword, newPassword } = req.body;
-                if (!oldPassword || !newPassword) return res.status(400).json({ error: "Minden mező kitöltése kötelező!" });
-
-                const usersResponse = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `${USERS_SHEET}!A:C` });
-                const allUsers = usersResponse.data.values || [];
-                const userIndex = allUsers.findIndex(row => row[1] === userData.email);
-
-                if (userIndex === -1) return res.status(404).json({ error: "Felhasználó nem található." });
-
-                const userRow = allUsers[userIndex];
-                const isPasswordValid = await bcrypt.compare(oldPassword, userRow[2]);
-                if (!isPasswordValid) return res.status(401).json({ error: "A jelenlegi jelszó hibás." });
-
-                const newHashedPassword = await bcrypt.hash(newPassword, 10);
-                const updateRange = `${USERS_SHEET}!C${userIndex + 1}`;
-
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: updateRange,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[newHashedPassword]] },
-                });
-                
-                return res.status(200).json({ message: "Jelszó sikeresen módosítva!" });
-            }
-
-
-                case 'GET_USER_DRINKS': {
-        const userData = verifyUser(req);
-        const drinksResponse = await sheets.spreadsheets.values.get({ 
-            spreadsheetId: SPREADSHEET_ID, 
-            range: GUEST_DRINKS_SHEET 
-        });
-        const userDrinks = drinksResponse.data.values
-            ?.filter(row => row[13] === userData.email) // N oszlop: Email
-            .map(row => ({
-                date: row[0],           // A: Dátum
-                drinkName: row[2],      // C: Ital Neve
-                category: row[3],       // D: Kategória
-                type: row[4],           // E: Típus
-                location: row[5],       // F: Hely
-                drinkPercentage: row[6] || 0, // G: Alkohol %
-                look: row[7] || 0,      // H: Külalak
-                smell: row[8] || 0,     // I: Illat
-                taste: row[9] || 0,     // J: Íz
-                totalScore: row[10] || 0, // K: Összpontszám
-                avg: row[11] || 0,      // L: Átlag
-                notes: row[12] || ''    // M: Megjegyzés
-            })) || [];
-        return res.status(200).json(userDrinks);
-    }
-    
-    case 'ADD_USER_DRINK': {
-        const userData = verifyUser(req);
-        const { drinkName, category, type, location, drinkPercentage, look, smell, taste, notes } = req.body;
-        
-        const numLook = parseFloat(look) || 0;
-        const numSmell = parseFloat(smell) || 0;
-        const numTaste = parseFloat(taste) || 0;
-        const numPercentage = parseFloat(drinkPercentage) || 0;
-        
-        const totalScore = numLook + numSmell + numTaste;
-        const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-        
-        const newRow = [
-            new Date().toISOString().replace('T', ' ').substring(0, 19), // A: Dátum
-            userData.name,      // B: Beküldő Neve
-            drinkName,          // C: Ital Neve
-            category,           // D: Kategória
-            type,               // E: Típus
-            location,           // F: Hely
-            numPercentage,      // G: Alkohol %
-            look,               // H: Külalak
-            smell,              // I: Illat
-            taste,              // J: Íz
-            totalScore,         // K: Összpontszám
-            avgScore,           // L: Átlag
-            notes || '',        // M: Megjegyzés
-            userData.email      // N: Email
-        ];
-        
-        await sheets.spreadsheets.values.append({
-            spreadsheetId: SPREADSHEET_ID,
-            range: GUEST_DRINKS_SHEET,
-            valueInputOption: 'USER_ENTERED',
-            resource: { values: [newRow] },
-        });
-        await updateUserStreak(sheets, SPREADSHEET_ID, userData.email);
-        return res.status(201).json({ message: "Sikeres hozzáadás! (Streak frissítve)" });
-    }
-
-            case 'EDIT_USER_BEER': {
-    const userData = verifyUser(req);
-    const { index, beerName, type, location, beerPercentage, look, smell, taste, notes } = req.body;
-    
-    
-    const beersResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: GUEST_BEERS_SHEET 
-    });
-    
-    const allRows = beersResponse.data.values || [];
-    const userRows = allRows.filter(row => row[13] === userData.email);
-    
-    if (index < 0 || index >= userRows.length) {
-        return res.status(400).json({ error: "Érvénytelen index" });
-    }
-    
-    const targetRow = userRows[index];
-    const globalIndex = allRows.indexOf(targetRow);
-    
-    const numLook = parseFloat(look) || 0;
-    const numSmell = parseFloat(smell) || 0;
-    const numTaste = parseFloat(taste) || 0;
-    const numPercentage = parseFloat(beerPercentage) || 0;
-    
-    const totalScore = numLook + numSmell + numTaste;
-    const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-    const existingBeerId = targetRow[14] || `user-${(targetRow[2]||'').replace(/\s+/g,'-')}-${targetRow[0]||''}`;
-
-    
-    const updatedRow = [
-    targetRow[0],    // A: Dátum
-    userData.name,   // B: Név
-    beerName,        // C: Sör neve
-    location,        // D: Főzési hely
-    type,            // E: Típus
-    look,            // F: Külalak
-    smell,           // G: Illat
-    taste,           // H: Íz
-    // --- ITT IS CSERÉLNI KELL: ---
-    numPercentage,   // I: Alkohol % 
-    totalScore,      // J: Összpontszám
-    avgScore,        // J: Átlag
-    // -----------------------------
-    notes || '',     // L: Jegyzetek
-    targetRow[12],   // M: Jóváhagyva?
-    userData.email,   // N: Email
-    existingBeerId    // O: UUID
-];
-    const range = `${GUEST_BEERS_SHEET}!A${globalIndex + 1}:O${globalIndex + 1}`;
-    await sheets.spreadsheets.values.update({
-        spreadsheetId: SPREADSHEET_ID,
-        range: range,
-        valueInputOption: 'USER_ENTERED',
-        resource: { values: [updatedRow] }
-    });
-    
-    return res.status(200).json({ message: "Sör sikeresen módosítva!" });
-}
-
-case 'EDIT_USER_DRINK': {
-    const userData = verifyUser(req);
-    const { index, drinkName, category, type, location, drinkPercentage, look, smell, taste, notes } = req.body;
-    
-    const drinksResponse = await sheets.spreadsheets.values.get({ 
-        spreadsheetId: SPREADSHEET_ID, 
-        range: GUEST_DRINKS_SHEET 
-    });
-    
-    const allRows = drinksResponse.data.values || [];
-    const userRows = allRows.filter(row => row[13] === userData.email);
-    
-    if (index < 0 || index >= userRows.length) {
-        return res.status(400).json({ error: "Érvénytelen index" });
-    }
-    
-    const targetRow = userRows[index];
-    const globalIndex = allRows.indexOf(targetRow);
-    
-    const numLook = parseFloat(look) || 0;
-    const numSmell = parseFloat(smell) || 0;
-    const numTaste = parseFloat(taste) || 0;
-    const numPercentage = parseFloat(drinkPercentage) || 0;
-    
-    const totalScore = numLook + numSmell + numTaste;
-    const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-    
-    const updatedRow = [
-        targetRow[0],       // A: Dátum (megtartjuk az eredetit)
-        userData.name,      // B: Beküldő Neve
-        drinkName,          // C: Ital Neve
-        category,           // D: Kategória
-        type,               // E: Típus
-        location,           // F: Hely
-        numPercentage,      // G: Alkohol %
-        look,               // H: Külalak
-        smell,              // I: Illat
-        taste,              // J: Íz
-        totalScore,         // K: Összpontszám
-        avgScore,           // L: Átlag
-        notes || '',        // M: Megjegyzés
-        userData.email      // N: Email
-    ];
-    
-    const range = `${GUEST_DRINKS_SHEET}!A${globalIndex + 1}:N${globalIndex + 1}`;
-    await sheets.spreadsheets.values.update({
-        spreadsheetId: SPREADSHEET_ID,
-        range: range,
-        valueInputOption: 'USER_ENTERED',
-        resource: { values: [updatedRow] }
-    });
-    
-    return res.status(200).json({ message: "Ital sikeresen módosítva!" });
-}
-
-            // === ÖTLETAJÁNLÓ API ===
-            
-           case 'SUBMIT_IDEA': {
-                const userData = verifyUser(req);
-                const { ideaText, isAnonymous } = req.body;
-                
-                if (!ideaText || ideaText.trim() === '') {
-                    return res.status(400).json({ error: "Az ötlet nem lehet üres!" });
-                }
-                
-                // JAVÍTÁS: A név lehet Anonymous, de az emailt elmentjük a törléshez!
-                const submitterName = isAnonymous ? 'Anonymous' : userData.name;
-                const userEmail = userData.email; // MINDIG a valódi emailt mentjük!
-                
-                const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
-                const date = new Date().toLocaleDateString('hu-HU');
-                
-                // Sorrend: A:Beküldő, B:Ötlet, C:Időpont, D:Státusz, E:Dátum, F:Email
-                const newRow = [
-                    submitterName,           
-                    ideaText,                
-                    timestamp,               
-                    'Megcsinálásra vár',     
-                    date,                    
-                    userEmail // Itt most már a valódi email lesz
-                ];
-
-                await sheets.spreadsheets.values.append({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${IDEAS_SHEET}!A:F`,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [newRow] }
-                });
-                return res.status(201).json({ message: "Köszönjük az ötleted! 💡" });
-            }
-
-            
-            case 'SUBMIT_SUPPORT_TICKET': {
-    // Ez a funkció NEM igényel bejelentkezést, de ha van token, használjuk
-    let userData = null;
-    try {
-        userData = verifyUser(req);
+        return res.status(200).json(await runAction(req));
     } catch (error) {
-        // Nincs token vagy érvénytelen - ez OK, mert vendégek is használhatják
-        console.log("Vendég felhasználó küldte a hibajelentést");
-    }
-    
-    const { name, email, subject, message } = req.body;
-    
-    // Validálás
-    if (!name || !email || !subject || !message) {
-        return res.status(400).json({ error: "Minden mező kitöltése kötelező!" });
-    }
-    
-    // Email validáció
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-        return res.status(400).json({ error: "Érvénytelen email cím!" });
-    }
-    
-    const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
-    const date = new Date().toLocaleDateString('hu-HU');
-    
-    // Google Sheets sor összeállítása
-    // Oszlopok: A:Dátum, B:Beküldő Neve, C:Beküldő Email, D:Tárgy, E:Üzenet, F:Státusz
-    const newRow = [
-        date,           // A: Dátum
-        name,           // B: Beküldő Neve
-        email,          // C: Beküldő Email
-        subject,        // D: Tárgy
-        message,        // E: Üzenet
-        'Új'            // F: Státusz (alapértelmezett: "Új")
-    ];
-    
-    await sheets.spreadsheets.values.append({
-        spreadsheetId: SPREADSHEET_ID,
-        range: `Hibajelentések!A:F`,
-        valueInputOption: 'USER_ENTERED',
-        resource: { values: [newRow] }
-    });
-    
-    return res.status(201).json({ 
-        message: "Hibajelentésed sikeresen elküldve! Hamarosan válaszolunk az emaileden keresztül. 📧" 
-    });
-}
-
-            
-
-            case 'GET_SUPPORT_TICKETS': {
-                const userData = verifyUser(req);
-                if (!userData.isAdmin) return res.status(403).json({ error: "Nincs jogosultságod ehhez a művelethez. 🚫" });
-                // Csak admin férhet hozzá!
-                // (Feltételezzük, hogy az admin tokenben benne van az isAdmin: true, 
-                // vagy az email alapján ellenőrzöd, mint a többi helyen)
-                
-                const ticketsResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `Hibajelentések!A:F` // A:Dátum, B:Név, C:Email, D:Tárgy, E:Üzenet, F:Státusz
-                });
-
-                const allRows = ticketsResponse.data.values || [];
-                
-                // Átalakítás objektumokká (kihagyjuk a fejlécet, ha van)
-                const tickets = allRows.map((row, index) => {
-                    if (index === 0 && row[0] === 'Dátum') return null; // Fejléc szűrés
-                    if (!row || row.length === 0) return null;
-
-                    return {
-                        originalIndex: index, // Fontos a módosításhoz (Sor index - 1)
-                        date: row[0],
-                        name: row[1],
-                        email: row[2],
-                        subject: row[3],
-                        message: row[4],
-                        status: row[5] || 'Új'
-                    };
-                }).filter(item => item !== null).reverse(); // Legújabb elöl
-
-                return res.status(200).json(tickets);
-            }
-
-            case 'UPDATE_TICKET_STATUS': {
-                const userData = verifyUser(req);
-                if (!userData.isAdmin) return res.status(403).json({ error: "Nincs jogosultságod ehhez a művelethez. 🚫" });
-                const { originalIndex, newStatus } = req.body;
-
-                if (originalIndex === undefined || !newStatus) {
-                    return res.status(400).json({ error: "Hiányzó adatok!" });
-                }
-
-                // A Sheetben a sor indexe: originalIndex + 1 (mivel a tömb 0-tól indul, sheet 1-től)
-                const rowIndex = parseInt(originalIndex) + 1;
-                const range = `Hibajelentések!F${rowIndex}`; // F oszlop a Státusz
-
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: range,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[newStatus]] }
-                });
-
-                return res.status(200).json({ message: "Státusz sikeresen frissítve! ✅" });
-            }
-            
-            case 'GET_ALL_IDEAS': {
-                const userData = verifyUser(req);
-                
-                const ideasResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    // Bővítettük A:H-ra (G=Count, H=Voters)
-                    range: `${IDEAS_SHEET}!A:H` 
-                });
-                
-                const usersResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${USERS_SHEET}!A:G`
-                });
-                
-                const allRows = ideasResponse.data.values || [];
-                const allUsers = usersResponse.data.values || [];
-
-                const userBadges = {};
-                allUsers.forEach(row => {
-                    if (row[1] && row[6]) userBadges[row[1]] = row[6];
-                });
-                
-                const ideas = allRows.map((row, index) => {
-                    if (!row || row.length === 0) return null;
-                    if (row[0] === 'Beküldő' || row[0] === 'Ki javasolta?') return null;
-
-                    const storedEmail = row[5] || '';
-                    const submitterName = row[0] || 'Névtelen';
-                    const isMine = storedEmail === userData.email;
-
-                    let badge = '';
-                    if (submitterName !== 'Anonymous' && userBadges[storedEmail]) {
-                        badge = userBadges[storedEmail];
-                    }
-
-                    // --- SZAVAZAT KEZELÉS ---
-                    const voteCount = parseInt(row[6]) || 0; // G oszlop
-                    let voters = [];
-                    try { if(row[7]) voters = JSON.parse(row[7]); } catch(e){} // H oszlop
-                    const hasVoted = voters.includes(userData.email);
-
-                    return {
-                        index: index,
-                        submitter: submitterName,
-                        idea: row[1] || 'Nincs szöveg',
-                        timestamp: row[2] || '',
-                        status: row[3] || 'Megcsinálásra vár',
-                        date: row[4] || '',
-                        email: userData.isAdmin ? storedEmail : undefined,
-                        isMine: isMine,
-                        badge: badge,
-                        voteCount: voteCount, // ÚJ
-                        hasVoted: hasVoted    // ÚJ
-                    };
-                }).filter(item => item !== null);
-
-                // RENDEZÉS: Legtöbb szavazat elöl
-                ideas.sort((a, b) => b.voteCount - a.voteCount);
-
-                return res.status(200).json(ideas);
-            }
-            
-            case 'UPDATE_IDEA_STATUS': {
-                const userData = verifyUser(req);
-                if (!userData.isAdmin) return res.status(403).json({ error: "Nincs jogosultságod ehhez a művelethez. 🚫" });
-                const { index, newStatus } = req.body;
-                
-                // Biztonsági ellenőrzés
-                if (index === undefined || index === null) {
-                    return res.status(400).json({ error: "Hiányzó index!" });
-                }
-                
-                // Mivel a Google Sheets sorai 1-től kezdődnek, a tömb indexe pedig 0-tól,
-                // és a map-elésnél az eredeti tömbindexet mentettük el:
-                // Tömb index 0 = Sheet 1. sor (Fejléc)
-                // Tömb index 1 = Sheet 2. sor (Első adat)
-                // Tehát a helyes sor a Sheet-ben: index + 1
-                
-                const rowIndex = parseInt(index) + 1;
-                const range = `${IDEAS_SHEET}!D${rowIndex}`; // D oszlop a Státusz
-                
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: range,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[newStatus]] }
-                });
-                
-                return res.status(200).json({ message: "Státusz sikeresen frissítve! ✅" });
-            }
-            case 'ADD_RECOMMENDATION': {
-                const userData = verifyUser(req);
-                // Bővítettük: category paraméter is jön
-                const { itemName, itemType, category, description, isAnonymous } = req.body;
-
-                if (!itemName || !itemType) return res.status(400).json({ error: "Név és típus kötelező!" });
-                const timestamp = new Date().toISOString().replace('T', ' ').substring(0, 19);
-                
-                // Oszlopok: A:Dátum, B:Név, C:Email, D:Tétel, E:Típus, F:Leírás, G:Anonim, H:Kategória, I:Módosítva
-                const newRow = [
-                    timestamp,
-                    userData.name,
-                    userData.email,
-                    itemName,
-                    itemType,
-                    description || '',
-                    isAnonymous ? 'TRUE' : 'FALSE',
-                    category || 'Egyéb', // H oszlop: Kategória
-                    'FALSE'              // I oszlop: Módosítva (alapból nem)
-                ];
-
-                // A range-et bővítettük A:I-re
-                await sheets.spreadsheets.values.append({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${RECOMMENDATIONS_SHEET}!A:I`,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [newRow] }
-                });
-
-                return res.status(201).json({ message: "Ajánlás sikeresen beküldve! 📢" });
-            }
-
-            case 'GET_RECOMMENDATIONS': {
-                const userData = verifyUser(req);
-                // Bővítettük A:K-ra (J=Count, K=Voters)
-                const recResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${RECOMMENDATIONS_SHEET}!A:K`
-                });
-                const usersResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${USERS_SHEET}!A:G`
-                });
-
-                const allRows = recResponse.data.values || [];
-                const allUsers = usersResponse.data.values || [];
-                
-                const userBadges = {};
-                allUsers.forEach(row => {
-                    if (row[1] && row[6]) userBadges[row[1]] = row[6];
-                });
-
-                const recommendations = allRows.map((row, index) => {
-                    if (index === 0) return null; 
-                    if (!row || row.length === 0) return null;
-
-                    const isAnon = row[6] === 'TRUE';
-                    const email = row[2];
-                    
-                    let displayName = isAnon ? 'Anonymus 🕵️' : (row[1] || 'Ismeretlen');
-                    let displayBadge = isAnon ? '' : (userBadges[email] || '');
-                    const isMine = (email === userData.email);
-
-                    // --- SZAVAZAT KEZELÉS ---
-                    const voteCount = parseInt(row[9]) || 0; // J oszlop
-                    let voters = [];
-                    try { if(row[10]) voters = JSON.parse(row[10]); } catch(e){} // K oszlop
-                    const hasVoted = voters.includes(userData.email);
-
-                    return {
-                        originalIndex: index,
-                        date: row[0] ? row[0].substring(0, 10) : '',
-                        submitter: displayName,
-                        badge: displayBadge,
-                        itemName: row[3],
-                        type: row[4],
-                        description: row[5] || '',
-                        isAnon: isAnon,
-                        category: row[7] || 'Egyéb',
-                        isEdited: row[8] === 'TRUE',
-                        isMine: isMine,
-                        voteCount: voteCount, // ÚJ
-                        hasVoted: hasVoted    // ÚJ
-                    };
-                }).filter(item => item !== null);
-
-                // RENDEZÉS: Legtöbb szavazat elöl
-                recommendations.sort((a, b) => b.voteCount - a.voteCount);
-
-                return res.status(200).json(recommendations);
-            }
-
-            // === SZAVAZÁS KEZELÉSE ===
-            case 'VOTE_CONTENT': {
-                const userData = verifyUser(req);
-                const { type, index, isUpvote } = req.body; // type: 'idea' vagy 'recommendation'
-
-                let sheetName = '';
-                let countCol = '';
-                let votersCol = '';
-                
-                // Melyik munkalapon dolgozunk?
-                if (type === 'idea') {
-                    sheetName = IDEAS_SHEET;
-                    countCol = 'G'; // 6. index
-                    votersCol = 'H'; // 7. index
-                } else if (type === 'recommendation') {
-                    sheetName = RECOMMENDATIONS_SHEET;
-                    countCol = 'J'; // 9. index
-                    votersCol = 'K'; // 10. index
-                } else {
-                    return res.status(400).json({ error: "Ismeretlen típus" });
-                }
-
-                // Az index a Sheetben (Frontend index + fejléc miatti eltolás)
-                // Ideas: tömb index = sheet sor index (mivel a map indexet használjuk)
-                // De a sheet API sorai 1-től kezdődnek.
-                // A 'GET' logikádban az `originalIndex` a tömb indexe (ami a teljes sheet.values tömb indexe).
-                // Tehát Sheet Sor = index + 1.
-                const rowIndex = parseInt(index) + 1;
-
-                // 1. Lekérjük a jelenlegi szavazatokat
-                const range = `${sheetName}!${countCol}${rowIndex}:${votersCol}${rowIndex}`;
-                const rowRes = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: range
-                });
-
-                const rowData = rowRes.data.values ? rowRes.data.values[0] : [0, "[]"];
-                let currentCount = parseInt(rowData[0]) || 0;
-                let voters = [];
-                try { voters = JSON.parse(rowData[1] || "[]"); } catch(e) {}
-
-                // 2. Logika: Hozzáadás vagy Elvétel
-                const userEmail = userData.email;
-                
-                if (voters.includes(userEmail)) {
-                    // Már szavazott -> visszavonjuk (toggle off)
-                    voters = voters.filter(e => e !== userEmail);
-                    currentCount = Math.max(0, currentCount - 1);
-                } else {
-                    // Még nem szavazott -> hozzáadjuk
-                    voters.push(userEmail);
-                    currentCount++;
-                }
-
-                // 3. Mentés
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: range,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[currentCount, JSON.stringify(voters)]] }
-                });
-
-                return res.status(200).json({ 
-                    message: "Szavazat rögzítve", 
-                    newCount: currentCount,
-                    voted: voters.includes(userEmail)
-                });
-            }
-
-            case 'EDIT_RECOMMENDATION': {
-                const userData = verifyUser(req);
-                const { originalIndex, itemName, itemType, category, description, isAnonymous } = req.body;
-                
-                // 1. Lekérjük az adott sort ellenőrzésre
-                // A sheet sor indexe: originalIndex + 1 (mert a tömb 0-tól indul, sheet 1-től)
-                const rowIndex = parseInt(originalIndex) + 1;
-                const rangeCheck = `${RECOMMENDATIONS_SHEET}!C${rowIndex}`; // C oszlop az Email
-                
-                const checkResponse = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: rangeCheck
-                });
-                
-                const ownerEmail = checkResponse.data.values ? checkResponse.data.values[0][0] : null;
-
-                // Biztonsági ellenőrzés: Csak a sajátját szerkesztheti!
-                if (ownerEmail !== userData.email) {
-                    return res.status(403).json({ error: "Csak a saját ajánlásodat módosíthatod!" });
-                }
-
-                // 2. Frissítés
-                // Oszlopok, amiket írunk: D(ItemName), E(Type), F(Desc), G(Anon), H(Cat), I(Edited)
-                const updateRange = `${RECOMMENDATIONS_SHEET}!D${rowIndex}:I${rowIndex}`;
-                const newValues = [
-                    itemName,
-                    itemType,
-                    description,
-                    isAnonymous ? 'TRUE' : 'FALSE',
-                    category,
-                    'TRUE' // I oszlop: Módosítva flag BEÁLLÍTÁSA
-                ];
-
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: updateRange,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [newValues] }
-                });
-
-                return res.status(200).json({ message: "Ajánlás sikeresen módosítva!" });
-            }
-
-                 // === TÖRLÉSI FUNKCIÓK ===
-                
-                case 'DELETE_USER_BEER': {
-                    const userData = verifyUser(req);
-                    const { index } = req.body;
-                    
-                    const beersResponse = await sheets.spreadsheets.values.get({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: GUEST_BEERS_SHEET 
-                    });
-                    
-                    const allRows = beersResponse.data.values || [];
-                    const userRows = allRows.filter(row => row[13] === userData.email);
-                    
-                    if (index < 0 || index >= userRows.length) {
-                        return res.status(400).json({ error: "Érvénytelen index" });
-                    }
-                    
-                    const targetRow = userRows[index];
-                    const globalIndex = allRows.indexOf(targetRow);
-                    
-                    // Töröljük a sort: minden sor marad, kivéve a célt
-                    const cleanRows = allRows.filter((_, idx) => idx !== globalIndex);
-                    
-                    // Frissítjük a Sheet-et
-                    await sheets.spreadsheets.values.clear({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: GUEST_BEERS_SHEET 
-                    });
-                    
-                    if (cleanRows.length > 0) {
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: GUEST_BEERS_SHEET,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanRows }
-                        });
-                    }
-                    
-                    return res.status(200).json({ message: "Sör sikeresen törölve!" });
-                }
-                
-                case 'DELETE_USER_DRINK': {
-                    const userData = verifyUser(req);
-                    const { index } = req.body;
-                    
-                    const drinksResponse = await sheets.spreadsheets.values.get({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: GUEST_DRINKS_SHEET 
-                    });
-                    
-                    const allRows = drinksResponse.data.values || [];
-                    const userRows = allRows.filter(row => row[13] === userData.email);
-                    
-                    if (index < 0 || index >= userRows.length) {
-                        return res.status(400).json({ error: "Érvénytelen index" });
-                    }
-                    
-                    const targetRow = userRows[index];
-                    const globalIndex = allRows.indexOf(targetRow);
-                    
-                    const cleanRows = allRows.filter((_, idx) => idx !== globalIndex);
-                    
-                    await sheets.spreadsheets.values.clear({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: GUEST_DRINKS_SHEET 
-                    });
-                    
-                    if (cleanRows.length > 0) {
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: GUEST_DRINKS_SHEET,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanRows }
-                        });
-                    }
-                    
-                    return res.status(200).json({ message: "Ital sikeresen törölve!" });
-                }
-                
-                case 'DELETE_USER_IDEA': {
-                    const userData = verifyUser(req);
-                    const { index } = req.body;
-                    
-                    // JAVÍTÁS: A:H tartományt kérünk le, hogy a szavazatok (G, H) is benne legyenek!
-                    const ideasResponse = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${IDEAS_SHEET}!A:H` 
-                    });
-                    
-                    const allRows = ideasResponse.data.values || [];
-                    
-                    // Csak azokat az ötleteket nézzük, amik a useré ÉS még nem készek
-                    const userPendingIdeas = allRows
-                        .map((row, idx) => ({ row, originalIndex: idx }))
-                        .filter(item => {
-                            if (item.originalIndex === 0) return false; // Fejléc
-                            const row = item.row;
-                            return row[5] === userData.email && row[3] !== 'Megcsinálva';
-                        });
-                    
-                    if (index < 0 || index >= userPendingIdeas.length) {
-                        return res.status(400).json({ error: "Érvénytelen index vagy már nem törölhető!" });
-                    }
-                    
-                    const targetOriginalIndex = userPendingIdeas[index].originalIndex;
-                    const cleanRows = allRows.filter((_, idx) => idx !== targetOriginalIndex);
-                    
-                    // JAVÍTÁS: A teljes tartományt (A:H) töröljük és írjuk vissza
-                    await sheets.spreadsheets.values.clear({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: `${IDEAS_SHEET}!A:H` 
-                    });
-                    
-                    if (cleanRows.length > 0) {
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: `${IDEAS_SHEET}!A:H`,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanRows }
-                        });
-                    }
-                    
-                    return res.status(200).json({ message: "Ötlet és a hozzá tartozó szavazatok sikeresen törölve!" });
-                }
-                
-                case 'DELETE_USER_RECOMMENDATION': {
-                    const userData = verifyUser(req);
-                    const { originalIndex } = req.body;
-                    
-                    // Ellenőrizzük, hogy a sajátja-e
-                    // Itt is fontos a sorindex korrekció (+1)
-                    const rowIndex = parseInt(originalIndex) + 1;
-                    const rangeCheck = `${RECOMMENDATIONS_SHEET}!C${rowIndex}`;
-                    
-                    const checkResponse = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: rangeCheck
-                    });
-                    
-                    const ownerEmail = checkResponse.data.values ? checkResponse.data.values[0][0] : null;
-                    
-                    if (ownerEmail !== userData.email) {
-                        return res.status(403).json({ error: "Csak a saját ajánlásodat törölheted!" });
-                    }
-                    
-                    // JAVÍTÁS: A:K tartományt kérünk le (J=Count, K=Voters)
-                    const recResponse = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${RECOMMENDATIONS_SHEET}!A:K`
-                    });
-                    
-                    const allRows = recResponse.data.values || [];
-                    const cleanRows = allRows.filter((_, idx) => idx !== originalIndex);
-                    
-                    // JAVÍTÁS: Teljes törlés és visszaírás A:K tartományban
-                    await sheets.spreadsheets.values.clear({ 
-                        spreadsheetId: SPREADSHEET_ID, 
-                        range: `${RECOMMENDATIONS_SHEET}!A:K` 
-                    });
-                    
-                    if (cleanRows.length > 0) {
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: `${RECOMMENDATIONS_SHEET}!A:K`,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanRows }
-                        });
-                    }
-                    
-                    return res.status(200).json({ message: "Ajánlás és a hozzá tartozó szavazatok sikeresen törölve!" });
-                }
-            case 'ADD_CONSUMPTION': {
-            const userData = verifyUser(req);
-            const { beerName, beerId, qty, dlPerGlass, totalDl, abv } = req.body;
-            const beersResponse = await sheets.spreadsheets.values.get({
-                spreadsheetId: SPREADSHEET_ID,
-                range: GUEST_BEERS_SHEET
-            });
-            const userOwnsThisBeer = (beersResponse.data.values || [])
-                .some(row => row[13] === userData.email && row[2] === beerName);
-        
-            if (!userOwnsThisBeer) {
-                return res.status(403).json({ error: "Ez a sör nem a te listádban szerepel." });
-            }
-            const newRow = [
-                new Date().toISOString().replace('T', ' ').substring(0, 19),
-                userData.email,
-                beerName,
-                beerId,
-                qty,
-                dlPerGlass,
-                totalDl,
-                abv
-            ];
-            await sheets.spreadsheets.values.append({
-                spreadsheetId: SPREADSHEET_ID,
-                range: 'Fogyasztás napló',
-                valueInputOption: 'USER_ENTERED',
-                resource: { values: [newRow] },
-            });
-            return res.status(201).json({ message: 'Fogyasztás rögzítve!' });
-        }
-        
-           case 'GET_CONSUMPTIONS': {
-          const userData = verifyUser(req);
-          const response = await sheets.spreadsheets.values.get({
-              spreadsheetId: SPREADSHEET_ID,
-              range: 'Fogyasztás napló!A:H'
-          });
-          const rows = response.data.values || [];
-          const userRows = rows.filter(r => r[1] === userData.email);
-          
-          const consMap = {};
-          userRows.forEach(r => {
-              const beerId = r[3];
-              if (!consMap[beerId]) consMap[beerId] = { count: 0, totalDl: 0 };
-              consMap[beerId].count  += parseInt(r[4]) || 0;
-              consMap[beerId].totalDl += parseInt(r[6]) || 0;
-          });
-      
-          // ✅ ÚJ: nyers bejegyzések is visszajönnek a grafikonokhoz
-          const entries = userRows.map(r => ({
-              date: r[0],
-              beerName: r[2],
-              beerId: r[3],
-              qty: parseInt(r[4]) || 0,
-              dlPerGlass: parseInt(r[5]) || 0,
-              totalDl: parseInt(r[6]) || 0,
-              abv: parseFloat(r[7]) || 0
-          }));
-      
-          return res.status(200).json({ map: consMap, entries });
-      }
-                      case 'IMPORT_USER_DATA': {
-    const userData = verifyUser(req);
-    const { beers, drinks } = req.body;
-
-    if ((!beers || beers.length === 0) && (!drinks || drinks.length === 0)) {
-        return res.status(400).json({ error: "Nincs importálható adat!" });
-    }
-
-    // ✅ ÚJ SEGÉDFÜGGVÉNY - Illeszd be IDE!
-    const normalizeDateToString = (date) => {
-        if (!date) return '';
-        
-        // Ha már string, visszaadjuk
-        if (typeof date === 'string') {
-            // Ha ISO formátum (pl. "2024-01-15T12:00:00")
-            if (date.includes('T')) {
-                return date.substring(0, 10);
-            }
-            // Ha magyar formátum (pl. "2024. 01. 15.")
-            if (date.includes('.')) {
-                const parts = date.split('.').map(p => p.trim()).filter(Boolean);
-                if (parts.length >= 3) {
-                    const year = parts[0].padStart(4, '0');
-                    const month = parts[1].padStart(2, '0');
-                    const day = parts[2].padStart(2, '0');
-                    return `${year}-${month}-${day}`;
-                }
-            }
-            return date.substring(0, 10);
-        }
-        
-        // Ha Date objektum
-        if (date instanceof Date) {
-            return date.toISOString().substring(0, 10);
-        }
-        
-        // Ha Excel serial number (pl. 44927)
-        if (typeof date === 'number') {
-            // Excel dátumok 1900-01-01-től számolnak (Windows)
-            const excelEpoch = new Date(1900, 0, 1);
-            const jsDate = new Date(excelEpoch.getTime() + (date - 2) * 86400000);
-            return jsDate.toISOString().substring(0, 10);
-        }
-        
-        return '';
-    };
-
-    try {
-        let addedBeersCount = 0;
-        let addedDrinksCount = 0;
-        let skippedCount = 0;
-
-        // --- SÖRÖK IMPORTÁLÁSA ---
-        if (beers && beers.length > 0) {
-            const existingBeersRes = await sheets.spreadsheets.values.get({ 
-                spreadsheetId: SPREADSHEET_ID, 
-                range: GUEST_BEERS_SHEET 
-            });
-            const existingRows = existingBeersRes.data.values || [];
-            const myExistingBeers = existingRows.filter(row => row[13] === userData.email);
-
-            // ✅ JAVÍTOTT createFingerprint
-            const createFingerprint = (date, name, type, score) => {
-                const d = normalizeDateToString(date); // ÚJ!
-                return `${d}|${name.trim().toLowerCase()}|${type.trim().toLowerCase()}|${score}`;
-            };
-
-            const existingFingerprints = new Set(myExistingBeers.map(row => 
-                createFingerprint(row[0], row[2], row[4], row[9])
-            ));
-
-            const newBeerRows = [];
-
-            beers.forEach(beer => {
-                const look = parseFloat(beer.look) || 0;
-                const smell = parseFloat(beer.smell) || 0;
-                const taste = parseFloat(beer.taste) || 0;
-                const totalScore = look + smell + taste;
-                const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-                
-                // ✅ JAVÍTOTT dátum kezelés
-                const dateStr = beer.date 
-                    ? normalizeDateToString(beer.date) + ' 12:00:00' 
-                    : new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-                const fingerprint = createFingerprint(dateStr, beer.beerName, beer.type || '', totalScore);
-
-                if (!existingFingerprints.has(fingerprint)) {
-                    newBeerRows.push([
-                        dateStr,
-                        userData.name,
-                        beer.beerName,
-                        beer.location || '',
-                        beer.type || '',
-                        look,
-                        smell,
-                        taste,
-                        beer.beerPercentage || 0,
-                        totalScore,
-                        avgScore,
-                        beer.notes || '',
-                        'Nem',
-                        userData.email
-                    ]);
-                    existingFingerprints.add(fingerprint);
-                    addedBeersCount++;
-                } else {
-                    skippedCount++;
-                }
-            });
-
-            if (newBeerRows.length > 0) {
-                await sheets.spreadsheets.values.append({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: GUEST_BEERS_SHEET,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: newBeerRows },
-                });
-            }
-        }
-
-        // --- ITALOK IMPORTÁLÁSA (UGYANÍGY JAVÍTVA) ---
-        if (drinks && drinks.length > 0) {
-            const existingDrinksRes = await sheets.spreadsheets.values.get({ 
-                spreadsheetId: SPREADSHEET_ID, 
-                range: GUEST_DRINKS_SHEET 
-            });
-            const existingRows = existingDrinksRes.data.values || [];
-            const myExistingDrinks = existingRows.filter(row => row[13] === userData.email);
-
-            // ✅ JAVÍTOTT createFingerprint italokhoz is
-            const createFingerprint = (date, name, cat, score) => {
-                const d = normalizeDateToString(date); // ÚJ!
-                return `${d}|${name.trim().toLowerCase()}|${cat.trim().toLowerCase()}|${score}`;
-            };
-
-            const existingFingerprints = new Set(myExistingDrinks.map(row => 
-                createFingerprint(row[0], row[2], row[3], row[10])
-            ));
-
-            const newDrinkRows = [];
-
-            drinks.forEach(drink => {
-                const look = parseFloat(drink.look) || 0;
-                const smell = parseFloat(drink.smell) || 0;
-                const taste = parseFloat(drink.taste) || 0;
-                const totalScore = look + smell + taste;
-                const avgScore = (totalScore / 3).toFixed(2).replace('.', ',');
-                
-                // ✅ JAVÍTOTT dátum kezelés
-                const dateStr = drink.date 
-                    ? normalizeDateToString(drink.date) + ' 12:00:00'
-                    : new Date().toISOString().replace('T', ' ').substring(0, 19);
-
-                const fingerprint = createFingerprint(dateStr, drink.drinkName, drink.category || 'Egyéb', totalScore);
-
-                if (!existingFingerprints.has(fingerprint)) {
-                    newDrinkRows.push([
-                        dateStr,
-                        userData.name,
-                        drink.drinkName,
-                        drink.category || 'Egyéb',
-                        drink.type || 'Alkoholos',
-                        drink.location || '',
-                        drink.drinkPercentage || 0,
-                        look,
-                        smell,
-                        taste,
-                        totalScore,
-                        avgScore,
-                        drink.notes || '',
-                        userData.email
-                    ]);
-                    existingFingerprints.add(fingerprint);
-                    addedDrinksCount++;
-                } else {
-                    skippedCount++;
-                }
-            });
-
-            if (newDrinkRows.length > 0) {
-                await sheets.spreadsheets.values.append({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: GUEST_DRINKS_SHEET,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: newDrinkRows },
-                });
-            }
-        }
-
-        return res.status(200).json({ 
-            message: `Sikeres importálás! (+${addedBeersCount} sör, +${addedDrinksCount} ital). ${skippedCount} duplikáció átugorva.` 
-        });
-
-    } catch (error) {
-        console.error("Import error:", error);
-        return res.status(500).json({ error: "Hiba az importálás során: " + error.message });
+        if (error instanceof ApiError) return res.status(error.status).json({ error: error.message, ...error.details });
+        console.error(`API hiba (${req.body?.action}):`, error.stack || error);
+        return res.status(500).json({ error: 'Szerverhiba történt, kérlek próbáld újra később.' });
     }
 }
-
-            case 'REFRESH_USER_DATA': {
-              const userData = verifyUser(req);
-              const usersResponse = await sheets.spreadsheets.values.get({ 
-                  spreadsheetId: SPREADSHEET_ID, 
-                  range: `Felhasználók!A:O` // Kiterjesztjük O-ig, ahol a settings van
-              });
-              const rows = usersResponse.data.values || [];
-              const userRow = rows.find(row => row[1] === userData.email);
-              
-              if (!userRow) return res.status(404).json({error: "User not found"});
-          
-              // Streak adatok
-              const currentStreak = parseInt(userRow[9]) || 0;
-              const longestStreak = parseInt(userRow[10]) || 0;
-              
-              // Achievementek
-              let achievements = { unlocked: [] };
-              try { if (userRow[5]) achievements = JSON.parse(userRow[5]); } catch(e){}
-
-              let settings = {};
-              try { if (userRow[14]) settings = JSON.parse(userRow[14]); } catch (e) {}
-          
-              return res.status(200).json({
-                  streak: { current: currentStreak, longest: longestStreak },
-                  achievements: achievements,
-                  badge: userRow[6] || '',
-                  settings: settings // Visszaküldjük a kliensnek
-              });
-          }
-
-          case 'SAVE_SETTINGS': {
-              const userData = verifyUser(req);
-              const { settings } = req.body; // Ez egy JSON objektum lesz
-          
-              if (!settings) return res.status(400).json({ error: "Nincs beállítás adat." });
-          
-              const usersResponse = await sheets.spreadsheets.values.get({ 
-                  spreadsheetId: SPREADSHEET_ID, 
-                  range: `${USERS_SHEET}!A:O` 
-              });
-              const rows = usersResponse.data.values || [];
-              const rowIndex = rows.findIndex(row => row[1] === userData.email);
-          
-              if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található." });
-          
-              // O oszlop frissítése (index 14)
-              // A sor indexe a Sheetben: rowIndex + 1
-              const updateRange = `${USERS_SHEET}!O${rowIndex + 1}`;
-          
-              await sheets.spreadsheets.values.update({
-                  spreadsheetId: SPREADSHEET_ID,
-                  range: updateRange,
-                  valueInputOption: 'USER_ENTERED',
-                  resource: { values: [[JSON.stringify(settings)]] }
-              });
-          
-              return res.status(200).json({ message: "Beállítások mentve." });
-          }
-                      
-            
-            case 'DELETE_USER': {
-                const userData = verifyUser(req);
-                const userEmail = userData.email;
-
-                try {
-                    // --- 1. FELHASZNÁLÓ TÖRLÉSE ---
-                    const usersRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: USERS_SHEET });
-                    const allUsers = usersRes.data.values || [];
-                    const cleanUsers = allUsers.filter((row, index) => {
-                        if (index === 0) return true; 
-                        return row[1] !== userEmail; 
-                    });
-                    if (cleanUsers.length !== allUsers.length) {
-                        await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: USERS_SHEET });
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: USERS_SHEET,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanUsers }
-                        });
-                    }
-
-                    // --- 2. SÖRÖK TÖRLÉSE ---
-                    const beersRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_BEERS_SHEET });
-                    const allBeers = beersRes.data.values || [];
-                    const cleanBeers = allBeers.filter((row, index) => {
-                        if (index === 0) return true;
-                        return row[13] !== userEmail; 
-                    });
-                    if (cleanBeers.length !== allBeers.length) {
-                        await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: GUEST_BEERS_SHEET });
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: GUEST_BEERS_SHEET,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanBeers }
-                        });
-                    }
-
-                    // --- 3. ITALOK TÖRLÉSE ---
-                    const drinksRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_DRINKS_SHEET });
-                    const allDrinks = drinksRes.data.values || [];
-                    const cleanDrinks = allDrinks.filter((row, index) => {
-                        if (index === 0) return true;
-                        return row[13] !== userEmail;
-                    });
-                    if (cleanDrinks.length !== allDrinks.length) {
-                        await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: GUEST_DRINKS_SHEET });
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: GUEST_DRINKS_SHEET,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: cleanDrinks }
-                        });
-                    }
-                    
-                    // --- 4. ÖTLETEK TÖRLÉSE + SZAVAZATOK TISZTÍTÁSA ---
-                    const ideasRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: IDEAS_SHEET });
-                    const allIdeas = ideasRes.data.values || [];
-                    
-                    // Két dolgot csinálunk: 
-                    // 1. Kiszedjük a saját ötleteit.
-                    // 2. A maradékban megnézzük, szavazott-e, és ha igen, töröljük a szavazatát.
-                    const cleanIdeas = allIdeas.filter((row, index) => {
-                        if (index === 0) return true; // Fejléc marad
-                        return row[5] !== userEmail; // Saját ötlet törlése
-                    }).map((row, index) => {
-                        if (index === 0) return row; // Fejlécet ne bántsuk
-
-                        // Szavazatok tisztítása (G oszlop: Count, H oszlop: JSON)
-                        let count = parseInt(row[6]) || 0;
-                        let voters = [];
-                        try { if(row[7]) voters = JSON.parse(row[7]); } catch(e){}
-
-                        if (voters.includes(userEmail)) {
-                            // Ha szavazott, kivesszük
-                            voters = voters.filter(v => v !== userEmail);
-                            count = Math.max(0, count - 1);
-                            
-                            // Frissítjük a sort
-                            row[6] = count;
-                            row[7] = JSON.stringify(voters);
-                        }
-                        return row;
-                    });
-
-                    // Mindig frissítjük, mert lehet, hogy csak szavazatot töröltünk
-                    await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: IDEAS_SHEET });
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: IDEAS_SHEET,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: cleanIdeas }
-                    });
-                    
-
-                    // --- 5. AJÁNLÁSOK TÖRLÉSE + SZAVAZATOK TISZTÍTÁSA ---
-                    const recRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: RECOMMENDATIONS_SHEET });
-                    const allRecs = recRes.data.values || [];
-                    
-                    const cleanRecs = allRecs.filter((row, index) => {
-                        if (index === 0) return true;
-                        return row[2] !== userEmail; // C oszlop az email
-                    }).map((row, index) => {
-                        if (index === 0) return row;
-
-                        // Szavazatok tisztítása (J oszlop: Count, K oszlop: JSON)
-                        // Figyelem: indexek 0-tól -> J=9, K=10
-                        let count = parseInt(row[9]) || 0;
-                        let voters = [];
-                        try { if(row[10]) voters = JSON.parse(row[10]); } catch(e){}
-
-                        if (voters.includes(userEmail)) {
-                            voters = voters.filter(v => v !== userEmail);
-                            count = Math.max(0, count - 1);
-                            
-                            row[9] = count;
-                            row[10] = JSON.stringify(voters);
-                        }
-                        return row;
-                    });
-                    
-                    await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: RECOMMENDATIONS_SHEET });
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: RECOMMENDATIONS_SHEET,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: cleanRecs }
-                    });
-                    
-
-                    // --- 6. TOVÁBBI MUNKALAPOK TISZTÍTÁSA (teljes GDPR törlés) ---
-                    // A felhasználó e-mail címét tartalmazó sorok eltávolítása a fogyasztásnaplóból,
-                    // a hibajelentésekből, a moderációs jelentésekből és a nyertesek közül is.
-                    const purgeSheetByEmail = async (sheetName, emailColIndexes) => {
-                        try {
-                            const getRes = await sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: sheetName });
-                            const rows = getRes.data.values || [];
-                            if (rows.length === 0) return;
-                            const cleanRows = rows.filter(row => !emailColIndexes.some(ci => row[ci] === userEmail));
-                            if (cleanRows.length === rows.length) return; // nincs törölnivaló
-                            await sheets.spreadsheets.values.clear({ spreadsheetId: SPREADSHEET_ID, range: sheetName });
-                            if (cleanRows.length > 0) {
-                                await sheets.spreadsheets.values.update({
-                                    spreadsheetId: SPREADSHEET_ID,
-                                    range: sheetName,
-                                    valueInputOption: 'USER_ENTERED',
-                                    resource: { values: cleanRows }
-                                });
-                            }
-                        } catch (e) {
-                            console.error(`Purge hiba (${sheetName}):`, e);
-                        }
-                    };
-
-                    await purgeSheetByEmail('Fogyasztás napló', [1]); // B oszlop: e-mail
-                    await purgeSheetByEmail(SUPPORT_SHEET, [2]);       // Hibajelentések – C oszlop: e-mail
-                    await purgeSheetByEmail('Jelentések', [1, 4]);     // B: bejelentő, E: panaszolt fél
-                    await purgeSheetByEmail(WINNERS_SHEET, [2]);       // Nyertesek – C oszlop: e-mail
-                    await purgeSheetByEmail(BEERPONG_SHEET, [0]);
-
-                    return res.status(200).json({ message: "Fiók, adatok, ajánlások és leadott szavazatok sikeresen törölve." });
-                } catch (error) {
-                    console.error("Törlési hiba:", error);
-                    return res.status(500).json({ error: "Hiba történt a fiók törlése közben." });
-                }
-            }
-            // === GOOGLE LOGIN ÉS REGISZTRÁCIÓ ===
-            case 'GOOGLE_LOGIN': {
-                const { token: googleToken } = req.body;
-                // Ha nincs beállítva a Vercelen a változó, itt hiba lesz, de a logban látni fogod
-                const clientId = process.env.GOOGLE_CLIENT_ID; 
-                const client = new OAuth2Client(clientId);
-
-                const ticket = await client.verifyIdToken({
-                    idToken: googleToken,
-                    audience: clientId,
-                });
-                const payload = ticket.getPayload();
-                const googleEmail = payload.email;
-                const googleName = payload.name;
-                const googleSub = payload.sub; // Google ID
-
-                // Felhasználó keresése
-                // FONTOS: Feltételezzük, hogy az 'L' oszlop (index 11) tárolja a Google ID-t.
-                // Ha a te táblázatodban máshol van hely, írd át az indexeket!
-                const usersResponse = await sheets.spreadsheets.values.get({ 
-                    spreadsheetId: SPREADSHEET_ID, 
-                    range: `${USERS_SHEET}!A:O` 
-                });
-                
-                const rows = usersResponse.data.values || [];
-                let rowIndex = rows.findIndex(row => row[1] === googleEmail); // 1-es index az email
-                let userRow;
-                let isNewUser = false;
-
-                // Ha NINCS ilyen email -> Regisztráció
-                if (rowIndex === -1) {
-                    isNewUser = true;
-                    // Generálunk random jelszót és recovery kódot, mert Google-lel lép be
-                    const hashedPassword = await bcrypt.hash(Math.random().toString(36), 10); 
-                    const recoveryCode = Math.random().toString(36).slice(-8).toUpperCase();
-                    const hashedRecovery = await bcrypt.hash(recoveryCode, 10);
-                    const defaultAchievements = { unlocked: [] };
-
-                    // Új sor: A-tól L-ig (12 oszlop)
-                    // Figyelj a sorrendre, ez a te sheeted struktúrája alapján van:
-                    // Név, Email, Jelszó, 2FA Secret, 2FA Enabled, Achievements, Badge, RecoveryHash, LastActive, StreakCurr, StreakLong, GOOGLE_ID
-                    const newRow = [
-                        googleName, 
-                        googleEmail, 
-                        hashedPassword, 
-                        '', 
-                        'FALSE', 
-                        JSON.stringify(defaultAchievements), 
-                        '', 
-                        hashedRecovery, 
-                        '', 
-                        '0', 
-                        '0', 
-                        googleSub // L oszlop
-                    ];
-
-                    await sheets.spreadsheets.values.append({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: USERS_SHEET,
-                        valueInputOption: 'USER_ENTERED',
-                        resource: { values: [newRow] },
-                    });
-                    
-                    userRow = newRow;
-                } else {
-                    // Ha VAN ilyen email -> Belépés és esetleges összekötés
-                    userRow = rows[rowIndex];
-
-                    if (userRow[13] === 'TRUE') {
-                    return res.status(403).json({ error: "A fiókod fel lett függesztve a szabályzat megsértése miatt. 🚫" });
-                    }
-                    
-                    // Ha még nincs beírva a Google ID az L oszlopba, pótoljuk
-                    if (!userRow[11]) {
-                        const updateRange = `${USERS_SHEET}!L${rowIndex + 1}`;
-                        await sheets.spreadsheets.values.update({
-                            spreadsheetId: SPREADSHEET_ID,
-                            range: updateRange,
-                            valueInputOption: 'USER_ENTERED',
-                            resource: { values: [[googleSub]] }
-                        });
-                    }
-                }
-
-                // User objektum összeállítása a frontendnek
-                let achievements = { unlocked: [] };
-                try { if (userRow[5]) achievements = JSON.parse(userRow[5]); } catch(e){}
-              
-                let settings = {};
-                try { if (userRow[14]) settings = JSON.parse(userRow[14]); } catch (e) {}
-
-                const user = { 
-                    name: userRow[0], 
-                    email: userRow[1], 
-                    has2FA: userRow[4] === 'TRUE',
-                    achievements: achievements,
-                    badge: userRow[6] || '',
-                    streak: { current: parseInt(userRow[9])||0, longest: parseInt(userRow[10])||0 },
-                    isGoogleLinked: true,
-                    settings: settings
-                };
-
-                const token = jwt.sign(user, JWT_SECRET, { expiresIn: '1d' });
-                return res.status(200).json({ token, user, isNewUser });
-            }
-
-            // === FIÓK ÖSSZEKÖTÉS (BEÁLLÍTÁSOK) ===
-            case 'LINK_GOOGLE_ACCOUNT': {
-                const userData = verifyUser(req); // Ellenőrizzük a sima tokent
-                const { token: googleToken } = req.body;
-                const clientId = process.env.GOOGLE_CLIENT_ID;
-                const client = new OAuth2Client(clientId);
-
-                const ticket = await client.verifyIdToken({
-                    idToken: googleToken,
-                    audience: clientId,
-                });
-                const { sub: googleSub } = ticket.getPayload();
-
-                const usersResponse = await sheets.spreadsheets.values.get({ 
-                    spreadsheetId: SPREADSHEET_ID, 
-                    range: `${USERS_SHEET}!A:L` 
-                });
-                const rows = usersResponse.data.values || [];
-                const rowIndex = rows.findIndex(row => row[1] === userData.email);
-
-                if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található" });
-
-                // Ellenőrizzük, hogy más nem használja-e már ezt a Google fiókot
-                const isTaken = rows.some(row => row[11] === googleSub && row[1] !== userData.email);
-                if (isTaken) return res.status(409).json({ error: "Ez a Google fiók már foglalt!" });
-
-                // Mentés az L oszlopba
-                const updateRange = `${USERS_SHEET}!L${rowIndex + 1}`;
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: updateRange,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [[googleSub]] }
-                });
-
-                return res.status(200).json({ message: "Sikeres összekötés! 🎉" });
-            }
-
-            // === KAPCSOLAT BONTÁSA ===
-            case 'UNLINK_GOOGLE_ACCOUNT': {
-                const userData = verifyUser(req);
-                
-                const usersResponse = await sheets.spreadsheets.values.get({ 
-                    spreadsheetId: SPREADSHEET_ID, 
-                    range: `${USERS_SHEET}!A:L` 
-                });
-                const rows = usersResponse.data.values || [];
-                const rowIndex = rows.findIndex(row => row[1] === userData.email);
-                
-                if (rowIndex === -1) return res.status(404).json({ error: "Felhasználó nem található" });
-
-                // Ellenőrzés: Csak akkor engedjük leválasztani, ha az L oszlopban van adat
-                if (!rows[rowIndex][11]) {
-                     return res.status(400).json({ error: "Nincs Google fiók összekötve!" });
-                }
-
-                // Törlés az L oszlopból
-                const updateRange = `${USERS_SHEET}!L${rowIndex + 1}`;
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: updateRange,
-                    valueInputOption: 'USER_ENTERED',
-                    resource: { values: [['']] } // Üres stringgel felülírjuk
-                });
-
-                return res.status(200).json({ message: "Google fiók kapcsolat sikeresen bontva! 🔌" });
-            }
-
-            // === TOPLISTA (csak a publikus profilú felhasználók, e-mail cím nélkül) ===
-            case 'GET_LEADERBOARD': {
-                const userData = verifyUser(req);
-
-                const [usersRes, beersRes, drinksRes] = await Promise.all([
-                    sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: `${USERS_SHEET}!A:O` }),
-                    sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_BEERS_SHEET }),
-                    sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_DRINKS_SHEET })
-                ]);
-
-                const ratingStats = buildRatingStats(beersRes.data.values || [], drinksRes.data.values || []);
-
-                const leaderboard = [];
-                (usersRes.data.values || []).forEach(row => {
-                    const name = row[0];
-                    const email = row[1];
-                    if (!name || !email || !email.includes('@')) return; // fejléc / hibás sor kihagyása
-                    if (row[13] === 'TRUE') return; // kitiltott felhasználó nem szerepel
-
-                    const settings = parseUserSettings(row[14]);
-                    if (!isProfilePublic(settings)) return; // a felhasználó kikapcsolta a megjelenést
-
-                    const s = ratingStats[email];
-                    const totalCount = s ? s.beerCount + s.drinkCount : 0;
-                    if (totalCount === 0) return; // értékelés nélkül nincs helyezés
-
-                    let achievementCount = 0;
-                    try { achievementCount = (JSON.parse(row[5] || '{}').unlocked || []).length; } catch (e) {}
-
-                    leaderboard.push({
-                        publicId: getPublicId(email, JWT_SECRET),
-                        name,
-                        badge: row[6] || '',
-                        beerCount: s.beerCount,
-                        drinkCount: s.drinkCount,
-                        totalCount,
-                        avgScore: parseFloat((s.sumAvg / totalCount).toFixed(2)),
-                        currentStreak: parseInt(row[9]) || 0,
-                        longestStreak: parseInt(row[10]) || 0,
-                        achievementCount,
-                        isMe: email === userData.email
-                    });
-                });
-
-                leaderboard.sort((a, b) => b.totalCount - a.totalCount || b.avgScore - a.avgScore);
-                return res.status(200).json({ leaderboard });
-            }
-
-            // === PUBLIKUS PROFIL MEGTEKINTÉSE (publicId alapján, e-mail cím nélkül) ===
-            case 'GET_PUBLIC_PROFILE': {
-                const userData = verifyUser(req);
-                const { publicId } = req.body;
-                if (!publicId) return res.status(400).json({ error: "Hiányzó profil azonosító." });
-
-                const usersRes = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${USERS_SHEET}!A:O`
-                });
-                const rows = usersRes.data.values || [];
-                const userRow = rows.find(row =>
-                    row[1] && row[1].includes('@') && getPublicId(row[1], JWT_SECRET) === publicId
-                );
-
-                if (!userRow || userRow[13] === 'TRUE') {
-                    return res.status(404).json({ error: "A profil nem található." });
-                }
-
-                const email = userRow[1];
-                const isMe = email === userData.email;
-                const settings = parseUserSettings(userRow[14]);
-
-                // Privát profilt csak a tulajdonosa nézheti meg (előnézetként)
-                if (!isProfilePublic(settings) && !isMe) {
-                    return res.status(403).json({ error: "Ez a profil privát. 🔒" });
-                }
-
-                const [beersRes, drinksRes] = await Promise.all([
-                    sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_BEERS_SHEET }),
-                    sheets.spreadsheets.values.get({ spreadsheetId: SPREADSHEET_ID, range: GUEST_DRINKS_SHEET })
-                ]);
-
-                const allStats = buildRatingStats(beersRes.data.values || [], drinksRes.data.values || []);
-                const stats = allStats[email] || { beerCount: 0, drinkCount: 0, sumAvg: 0, beers: [], drinks: [], types: {}, locations: {}, firstDate: null };
-
-                const totalCount = stats.beerCount + stats.drinkCount;
-                const topOf = (list) => [...list].sort((a, b) => b.avg - a.avg).slice(0, 3);
-                const favOf = (counts) => {
-                    const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
-                    return top ? top[0] : null;
-                };
-
-                let achievements = [];
-                try { achievements = JSON.parse(userRow[5] || '{}').unlocked || []; } catch (e) {}
-
-                return res.status(200).json({
-                    name: userRow[0],
-                    badge: userRow[6] || '',
-                    isMe,
-                    isPublic: isProfilePublic(settings),
-                    stats: {
-                        beerCount: stats.beerCount,
-                        drinkCount: stats.drinkCount,
-                        totalCount,
-                        avgScore: totalCount > 0 ? parseFloat((stats.sumAvg / totalCount).toFixed(2)) : 0,
-                        favType: favOf(stats.types),
-                        favLocation: favOf(stats.locations),
-                        currentStreak: parseInt(userRow[9]) || 0,
-                        longestStreak: parseInt(userRow[10]) || 0,
-                        achievementCount: achievements.length,
-                        firstDate: stats.firstDate ? String(stats.firstDate).substring(0, 10) : null
-                    },
-                    topBeers: topOf(stats.beers),
-                    topDrinks: topOf(stats.drinks)
-                });
-            }
-
-            // ======================================================
-            // === SÖRPONG JÁTÉK API ===
-            // A 'Sörpong' munkalap oszlopai:
-            // A: Email | B: Típus (roster/game/tournament) | C: ID | D: Dátum | E: Adat (JSON)
-            // Minden sor csak a saját tulajdonosának (email) érhető el,
-            // így a játékokat/toplistákat csak az látja, akinek a profilján indultak.
-            // ======================================================
-
-            case 'BEERPONG_GET': {
-                const userData = verifyUser(req);
-
-                let rows = [];
-                try {
-                    const resp = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${BEERPONG_SHEET}!A:E`
-                    });
-                    rows = resp.data.values || [];
-                } catch (e) {
-                    // Ha a munkalap még nem létezik, érthető üzenetet adunk vissza
-                    return res.status(500).json({
-                        error: `A(z) '${BEERPONG_SHEET}' munkalap nem található! Hozd létre a Google Táblázatban (üresen is elég).`,
-                        missingSheet: true
-                    });
-                }
-
-                const result = { roster: null, games: [], tournaments: [] };
-                rows.forEach(row => {
-                    if (!row || row[0] !== userData.email) return;
-                    let data = null;
-                    try { data = JSON.parse(row[4] || 'null'); } catch (e) { return; }
-                    if (!data) return;
-                    if (row[1] === 'roster') result.roster = data;
-                    else if (row[1] === 'game') result.games.push(data);
-                    else if (row[1] === 'tournament') result.tournaments.push(data);
-                });
-
-                return res.status(200).json(result);
-            }
-
-            case 'BEERPONG_SAVE': {
-                const userData = verifyUser(req);
-                const { type, id, data } = req.body;
-
-                if (!['roster', 'game', 'tournament'].includes(type)) {
-                    return res.status(400).json({ error: "Ismeretlen sörpong adattípus!" });
-                }
-                if (!data || typeof data !== 'object') {
-                    return res.status(400).json({ error: "Hiányzó vagy hibás adat!" });
-                }
-
-                const json = JSON.stringify(data);
-                // A Google Sheets cellánként max ~50.000 karaktert enged
-                if (json.length > 45000) {
-                    return res.status(400).json({ error: "Túl nagy adat, nem menthető!" });
-                }
-
-                const recordId = String(id || (type === 'roster' ? 'roster' : Date.now()));
-                const dateStr = new Date().toISOString().replace('T', ' ').substring(0, 19);
-                const newRow = [userData.email, type, recordId, dateStr, json];
-
-                let rows = [];
-                try {
-                    const resp = await sheets.spreadsheets.values.get({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${BEERPONG_SHEET}!A:E`
-                    });
-                    rows = resp.data.values || [];
-                } catch (e) {
-                    return res.status(500).json({
-                        error: `A(z) '${BEERPONG_SHEET}' munkalap nem található! Hozd létre a Google Táblázatban (üresen is elég).`,
-                        missingSheet: true
-                    });
-                }
-
-                // UPSERT: ha már létezik ilyen sor (email + típus + id), frissítjük.
-                // Így az offline queue esetleges ismételt beküldése sem duplikál.
-                const rowIndex = rows.findIndex(row =>
-                    row && row[0] === userData.email && row[1] === type && String(row[2]) === recordId
-                );
-
-                if (rowIndex >= 0) {
-                    await sheets.spreadsheets.values.update({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${BEERPONG_SHEET}!A${rowIndex + 1}:E${rowIndex + 1}`,
-                        valueInputOption: 'RAW',
-                        resource: { values: [newRow] }
-                    });
-                } else {
-                    await sheets.spreadsheets.values.append({
-                        spreadsheetId: SPREADSHEET_ID,
-                        range: `${BEERPONG_SHEET}!A:E`,
-                        valueInputOption: 'RAW',
-                        resource: { values: [newRow] }
-                    });
-                }
-
-                return res.status(200).json({ message: "Sörpong adat mentve! 🏓", id: recordId });
-            }
-
-            case 'BEERPONG_DELETE': {
-                const userData = verifyUser(req);
-                const { type, id } = req.body;
-
-                if (!['game', 'tournament'].includes(type) || !id) {
-                    return res.status(400).json({ error: "Hiányzó vagy hibás törlési adatok!" });
-                }
-
-                const resp = await sheets.spreadsheets.values.get({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${BEERPONG_SHEET}!A:E`
-                });
-                const rows = resp.data.values || [];
-
-                const rowIndex = rows.findIndex(row =>
-                    row && row[0] === userData.email && row[1] === type && String(row[2]) === String(id)
-                );
-
-                if (rowIndex === -1) {
-                    return res.status(404).json({ error: "A törlendő elem nem található." });
-                }
-
-                // A sort nem töröljük fizikailag (ahhoz sheetId kellene),
-                // csak kiürítjük - az üres sorokat a lekérés átugorja.
-                await sheets.spreadsheets.values.update({
-                    spreadsheetId: SPREADSHEET_ID,
-                    range: `${BEERPONG_SHEET}!A${rowIndex + 1}:E${rowIndex + 1}`,
-                    valueInputOption: 'RAW',
-                    resource: { values: [['', '', '', '', '']] }
-                });
-
-                return res.status(200).json({ message: "Sikeresen törölve! 🗑️" });
-            }
-
-            default:
-                return res.status(400).json({ error: "Ismeretlen művelet." });
-        } // Switch vége
-
-    } catch (error) {
-        console.error("API Hiba:", error);
-        return res.status(500).json({ error: "Kritikus szerverhiba: " + error.message });
-    }
-} // Handler vége
