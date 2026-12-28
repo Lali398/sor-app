@@ -3116,6 +3116,215 @@ tr.new {
     font-weight: 600;
 }
 
+/* ==================== ELŐZMÉNYEK ==================== */
+[data-view-pane] {
+    display: grid;
+    gap: 14px;
+}
+[data-view-pane='history'] {
+    gap: 18px;
+}
+[data-view-pane][hidden] {
+    display: none;
+}
+.view-tabs button {
+    flex: 1;
+    padding: 0 16px;
+}
+.history-sum {
+    font-weight: 600;
+    font-size: 18px;
+    text-wrap: balance;
+}
+.history-empty {
+    display: grid;
+    gap: 6px;
+    padding: 26px 22px;
+    border-radius: 26px;
+    background: var(--soft);
+}
+.history-empty p,
+.trail p {
+    color: var(--mut);
+}
+
+/* --- Kóstolások poharai --- */
+.sips {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    padding: 14px 12px 12px;
+    border-radius: 26px;
+    background: var(--soft);
+    scrollbar-width: thin;
+}
+.sip {
+    flex: 1 0 86px;
+    max-width: 150px;
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+    padding: 12px 6px 10px;
+    border-radius: 20px;
+    transition: background 0.2s;
+}
+.sip:hover {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.sip[aria-pressed='true'] {
+    background: color-mix(in srgb, var(--ink) 13%, transparent);
+}
+.sip .gl {
+    width: 56px;
+    height: 88px;
+    transition: transform 0.4s var(--spring);
+}
+.sip:hover .gl {
+    transform: rotate(-4deg);
+}
+.sip b {
+    font: 900 26px/1.1 var(--big);
+    margin-top: 6px;
+}
+.sip small {
+    font-size: 14px;
+    color: var(--mut);
+    white-space: nowrap;
+}
+.sips > i {
+    flex: none;
+    font: 800 16px var(--big);
+    padding: 4px 9px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.sips > .up,
+.changes .up {
+    background: color-mix(in srgb, var(--good) 32%, transparent);
+}
+.sips > .down,
+.changes .down {
+    background: color-mix(in srgb, var(--danger) 34%, transparent);
+}
+
+/* --- Idővonal --- */
+.trail {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+.trail > li {
+    position: relative;
+    display: grid;
+    justify-items: start;
+    gap: 8px;
+    padding: 0 0 26px 34px;
+}
+.trail > li:last-child {
+    padding-bottom: 0;
+}
+.trail > li::before {
+    content: '';
+    position: absolute;
+    left: 6px;
+    top: 7px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 3px var(--mut);
+}
+.trail > .tasting::before {
+    left: 3px;
+    top: 4px;
+    width: 20px;
+    height: 20px;
+    background: var(--pri);
+    box-shadow: none;
+}
+.trail > li:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    top: 30px;
+    bottom: 2px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--line);
+}
+.trail > .new {
+    animation: up 0.6s var(--ease) backwards;
+}
+.trail > .new::before {
+    animation: pop 0.6s 0.25s var(--spring) both;
+}
+.trail-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px;
+    width: 100%;
+}
+.trail-head strong {
+    margin-right: 8px;
+    font: 800 19px/1.4 var(--big);
+    letter-spacing: -0.02em;
+    color: var(--ink);
+}
+.trail-head b {
+    font: 900 22px/1.2 var(--big);
+}
+.trail > li:not(.tasting) strong {
+    font-size: 17px;
+    font-weight: 700;
+}
+.trail > li:not(.tasting) .trail-head b {
+    font-size: 18px;
+    color: var(--mut);
+}
+.trail .text-link {
+    min-height: 32px;
+    margin: 0;
+}
+.changes {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.changes li {
+    padding: 5px 12px;
+    border-radius: 13px;
+    background: color-mix(in srgb, var(--ink) 9%, transparent);
+    font-size: 15px;
+    overflow-wrap: anywhere;
+}
+.old-version {
+    width: 100%;
+    gap: 18px;
+    animation: up 0.45s var(--ease);
+}
+
+/* --- Szerkesztő --- */
+.retaste {
+    margin: 0;
+}
+.edit-changes {
+    display: grid;
+    gap: 10px;
+    padding: 16px 18px;
+    border-radius: 22px;
+    background: var(--soft);
+}
+.edit-changes[hidden] {
+    display: none;
+}
+.edit-changes > p {
+    font-weight: 700;
+    font-size: 18px;
+}
+
 /* --- Ízlésprofil a statisztikában --- */
 .diff {
     display: grid;
@@ -3831,6 +4040,21 @@ tr.new {
     }
 }
 @media (max-width: 560px) {
+    .trail > li {
+        padding-left: 30px;
+    }
+    .sips {
+        gap: 2px;
+        padding-inline: 8px;
+    }
+    .sip {
+        flex-basis: 66px;
+        padding-inline: 4px;
+    }
+    .sips > i {
+        font-size: 14px;
+        padding: 3px 6px;
+    }
     .hide-sm {
         display: none;
     }
