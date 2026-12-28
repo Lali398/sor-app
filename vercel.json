@@ -1,10 +1,12 @@
 {
-  "version": 2,
-  "routes": [
+  "headers": [
     {
-      "src": "/api/sheet",
-      "methods": ["POST"],
-      "dest": "/api/sheet.js"
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "X-Frame-Options", "value": "SAMEORIGIN" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
     }
   ]
 }
