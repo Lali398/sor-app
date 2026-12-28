@@ -60,7 +60,8 @@ const BEER = {
     notes: 11,
     approved: 12,
     email: 13,
-    id: 14
+    id: 14,
+    details: 15
 };
 const DRINK = {
     date: 0,
@@ -76,7 +77,8 @@ const DRINK = {
     totalScore: 10,
     avg: 11,
     notes: 12,
-    email: 13
+    email: 13,
+    details: 14
 };
 const IDEA = { submitter: 0, text: 1, timestamp: 2, status: 3, date: 4, email: 5, votes: 6, voters: 7 };
 const RECOMMENDATION = {
@@ -196,11 +198,61 @@ function toIndex(value) {
     return index;
 }
 
-// Külalak + illat + íz → ellenőrzött pontok, összeg és átlag
+const mean = (numbers) => numbers.reduce((sum, number) => sum + number, 0) / numbers.length;
+const isFilled = (value) => value !== null && value !== undefined && String(value).trim() !== '';
+
+// { név: érték } a klienstől: legfeljebb 8 rövid név, a megadott határok közti számokkal
+const cleanScores = (scores, min, max) =>
+    Object.fromEntries(
+        Object.entries(isPlainObject(scores) ? scores : {})
+            .filter(([name, value]) => name.trim() && name.length <= 40 && isFilled(value))
+            .slice(0, 8)
+            .map(([name, value]) => [name, clamp(value, min, max)])
+    );
+
+/* A részletes értékelés ellenőrzött adatai (a kitöltetlen részek kimaradnak):
+   style: az ital pontos fajtája · like: saját típusnál az, amelyikhez hasonlít · mouthfeel, overall: korty, összhatás
+   aspects: a típus saját szempontjai · profile: ízprofil 1–5 · aromas: ízjegyek */
+function cleanDetails(details) {
+    if (!isPlainObject(details)) return {};
+    const name = (value) =>
+        String(value ?? '')
+            .trim()
+            .slice(0, 60);
+    const aromas = Array.isArray(details.aromas) ? details.aromas.map(name).filter(Boolean).slice(0, 12) : [];
+    const clean = {
+        style: name(details.style),
+        like: name(details.like),
+        mouthfeel: isFilled(details.mouthfeel) ? clamp(details.mouthfeel, 0, 10) : null,
+        overall: isFilled(details.overall) ? clamp(details.overall, 0, 10) : null,
+        aspects: cleanScores(details.aspects, 0, 10),
+        profile: cleanScores(details.profile, 1, 5),
+        aromas
+    };
+    const isEmpty = (value) => value === null || value === '' || Object.keys(Object(value)).length === 0;
+    return Object.fromEntries(
+        Object.entries(clean).filter(([, value]) => typeof value === 'number' || !isEmpty(value))
+    );
+}
+
+// Ellenőrzött pontok, összeg és átlag. A közös szempontok átlaga 70%, a típus saját szempontjaié 30%;
+// ami nincs kitöltve, az kimarad. Ugyanez a képlet van a rating.js-ben (scoreOf).
+const ASPECT_WEIGHT = 0.3;
 function rate(item) {
     const [look, smell, taste] = [item.look, item.smell, item.taste].map((score) => clamp(score, 0, 10));
-    const totalScore = Math.round((look + smell + taste) * 100) / 100;
-    return { look, smell, taste, totalScore, avg: (totalScore / 3).toFixed(2).replace('.', ',') };
+    const details = cleanDetails(item.details);
+    const base = mean([look, smell, taste, details.mouthfeel, details.overall].filter(isFilled));
+    const aspects = Object.values(details.aspects || {});
+    const score = aspects.length ? base * (1 - ASPECT_WEIGHT) + mean(aspects) * ASPECT_WEIGHT : base;
+    const totalScore = Math.round(score * 3 * 100) / 100; // 30-ból, mint a három alapszempont összege
+    return {
+        look,
+        smell,
+        taste,
+        totalScore,
+        avg: (totalScore / 3).toFixed(2).replace('.', ','),
+        details: Object.keys(details).length ? jsonText(details) : ''
+    };
 }
 
 // { oszlopnév: érték } → táblázatsor az oszlopok sorrendjében
@@ -230,10 +282,34 @@ const inSpreadsheet = (params) => ({ spreadsheetId: process.env.SPREADSHEET_ID, 
 const columnLetter = (index) => String.fromCharCode(65 + index);
 const allColumns = (columns) => `A:${columnLetter(Object.keys(columns).length - 1)}`;
 
+// Ha egy munkalapról hiányzik az új „details” oszlop helye, pótolja, és újra megpróbálja a műveletet
+async function withAllColumns(request) {
+    try {
+        return await request();
+    } catch (error) {
+        if (!/exceeds grid limits/i.test(error.message)) throw error;
+        const { data } = await spreadsheets().get(
+            inSpreadsheet({ fields: 'sheets.properties(sheetId,title,gridProperties.columnCount)' })
+        );
+        const requests = [ITEMS.beer, ITEMS.drink].flatMap(({ sheet, columns }) => {
+            const { sheetId, gridProperties } = data.sheets.find(
+                ({ properties }) => properties.title === sheet
+            ).properties;
+            const length = Object.keys(columns).length - gridProperties.columnCount;
+            return length > 0 ? { appendDimension: { sheetId, dimension: 'COLUMNS', length } } : [];
+        });
+        if (requests.length === 0) throw error;
+        await spreadsheets().batchUpdate(inSpreadsheet({ requestBody: { requests } }));
+        return request();
+    }
+}
+
 // Több munkalap olvasása egyetlen kéréssel: readSheets([SHEET.users, 'A:O'], ...) → sorok tömbjei
 async function readSheets(...sources) {
-    const { data } = await spreadsheets().values.batchGet(
-        inSpreadsheet({ ranges: sources.map(([sheet, range]) => `'${sheet}'!${range}`) })
+    const { data } = await withAllColumns(() =>
+        spreadsheets().values.batchGet(
+            inSpreadsheet({ ranges: sources.map(([sheet, range]) => `'${sheet}'!${range}`) })
+        )
     );
     return data.valueRanges.map(({ values }) => values || []);
 }
@@ -243,29 +319,33 @@ const readUsers = () => readSheet(SHEET.users, allColumns(USER));
 
 // Új sorok a munkalap végére, { oszlopnév: érték } alakból
 const appendRecords = (sheet, columns, ...records) =>
-    spreadsheets().values.append(
-        inSpreadsheet({
-            range: `'${sheet}'!${allColumns(columns)}`,
-            valueInputOption: 'USER_ENTERED',
-            requestBody: { values: records.map((record) => toRow(columns, record)) }
-        })
+    withAllColumns(() =>
+        spreadsheets().values.append(
+            inSpreadsheet({
+                range: `'${sheet}'!${allColumns(columns)}`,
+                valueInputOption: 'USER_ENTERED',
+                requestBody: { values: records.map((record) => toRow(columns, record)) }
+            })
+        )
     );
 
 // Egymás melletti cellák írása egy soron belül: { sheet, index, column, values }
 const writeCells = (...changes) =>
-    spreadsheets().values.batchUpdate(
-        inSpreadsheet({
-            requestBody: {
-                valueInputOption: 'USER_ENTERED',
-                data: changes.map(({ sheet, index, column, values }) => {
-                    const lastColumn = columnLetter(column + values.length - 1);
-                    return {
-                        range: `'${sheet}'!${columnLetter(column)}${index + 1}:${lastColumn}${index + 1}`,
-                        values: [values]
-                    };
-                })
-            }
-        })
+    withAllColumns(() =>
+        spreadsheets().values.batchUpdate(
+            inSpreadsheet({
+                requestBody: {
+                    valueInputOption: 'USER_ENTERED',
+                    data: changes.map(({ sheet, index, column, values }) => {
+                        const lastColumn = columnLetter(column + values.length - 1);
+                        return {
+                            range: `'${sheet}'!${columnLetter(column)}${index + 1}:${lastColumn}${index + 1}`,
+                            values: [values]
+                        };
+                    })
+                }
+            })
+        )
     );
 
 async function readSheetIds() {
@@ -544,6 +624,12 @@ const getPublicId = (email) =>
 
 const isProfilePublic = (row) => ['true', true].includes(parseJson(row[USER.settings], {}).publicProfileOptIn);
 
+// Az ital pontos fajtája, és saját típusnál az is, amelyikhez hasonlít (a poharához kell)
+function drinkStyle(row) {
+    const { style, like } = parseJson(row[DRINK.details], {});
+    return { type: style || row[DRINK.category] || row[DRINK.type], like };
+}
+
 // Sör- és italértékelések e-mail-cím szerint csoportosítva
 async function loadRatings() {
     const [beerRows, drinkRows] = await readSheets([SHEET.beers, allColumns(BEER)], [SHEET.drinks, allColumns(DRINK)]);
@@ -561,7 +647,7 @@ async function loadRatings() {
             kind: 'drink',
             email: row[DRINK.email],
             name: row[DRINK.drinkName],
-            type: row[DRINK.type] || row[DRINK.category],
+            ...drinkStyle(row),
             avg: toNumber(row[DRINK.avg]),
             date: row[DRINK.date]
         }))
@@ -807,6 +893,7 @@ const toItem = (columns, row) =>
         Object.entries(columns)
             .filter(([field]) => !HIDDEN_ITEM_FIELDS.includes(field))
             .map(([field, column]) => {
+                if (field === 'details') return [field, parseJson(row[column], {})];
                 const isText = TEXT_ITEM_FIELDS.includes(field);
                 return [field, isText ? row[column] || '' : toNumber(row[column])];
             })
@@ -844,11 +931,21 @@ async function addItem(kind, body, user) {
 
 async function editItem(kind, body, user) {
     const { sheet, columns, label } = kind;
-    const record = toItemRecord(kind, body, user);
     const index = await findOwnRow(kind, user, body.index);
-    // Csak a szerkeszthető oszlopok (név … jegyzet) változnak, a dátum és az azonosító marad
+    let { details } = body;
+    if (details === undefined) {
+        // A böngészőben maradt régi változat nem ismeri a részletes értékelést: ne vesszen el
+        const cell = `${columnLetter(columns.details)}${index + 1}`;
+        const [row] = await readSheet(sheet, `${cell}:${cell}`);
+        details = parseJson(row?.[0], {});
+    }
+    const record = toItemRecord(kind, { ...body, details }, user);
+    // Csak a szerkeszthető oszlopok (név … jegyzet, részletek) változnak, a dátum és az azonosító marad
     const values = toRow(columns, record).slice(columns.userName, columns.notes + 1);
-    await writeCells({ sheet, index, column: columns.userName, values });
+    await writeCells(
+        { sheet, index, column: columns.userName, values },
+        { sheet, index, column: columns.details, values: [record.details] }
+    );
     return { message: `${label} sikeresen módosítva!` };
 }
 
@@ -1025,7 +1122,7 @@ const isBeerpongRecord = (row, user, type, id) =>
 
 // --- Eredmények: a feltételek a kliens (js.js) ACHIEVEMENTS listájával egyeznek ---
 const SECRET_ACHIEVEMENT = 'easter_pince_titka';
-const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'];
+const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr', 'Tequila', 'Brandy'];
 
 // Rang → hány eredmény kell hozzá
 const BADGES = { Kezdő: 0, Lelkes: 5, Haladó: 10, Ínyenc: 20, Szakértő: 35, Mester: 50, Legenda: 75 };
@@ -1050,15 +1147,15 @@ function getReachedAchievements(beers, drinks) {
         avg_low: all.length > 5 && average < 4,
         precision: some(({ avg }) => avg % 1 !== 0),
         type_ipa: beerTypes(/ipa/i) >= 3,
-        type_lager: beerTypes(/lager|pils/i) >= 5,
+        type_lager: beerTypes(/lager|pils|helles|kölsch/i) >= 5,
         type_stout: beerTypes(/stout|porter|barna/i) >= 3,
         type_fruit: beerTypes(/gyüm|meggy|málna/i) >= 3,
-        type_biza: beerTypes(/búza|wheat|weiss/i) >= 3,
+        type_biza: beerTypes(/búza|wheat|weiss|weizen|witbier/i) >= 3,
         cat_wine: categories('Bor') >= 3,
         cat_spirit: categories(...SPIRITS) >= 5,
         type_cocktail: categories('Koktél') >= 3,
         type_champagne: categories('Pezsgő') >= 3,
-        type_alcohol_free: all.filter(({ type }) => type === 'Nem alkoholos').length >= 3
+        type_alcohol_free: all.filter(({ type }) => /nem alkoholos|alkoholmentes/i.test(type)).length >= 3
     };
     return Object.keys(rules).filter((id) => rules[id]);
 }
@@ -1455,7 +1552,7 @@ const userActions = {
             [...list]
                 .sort((a, b) => b.avg - a.avg)
                 .slice(0, 3)
-                .map(({ name, type, avg }) => ({ name, type: type || 'N/A', avg }));
+                .map(({ name, type, like, avg }) => ({ name, type: type || 'N/A', like, avg }));
         const firstDate = ratings
             .map(({ date }) => date)
             .filter(Boolean)
