@@ -167,15 +167,6 @@ mark {
     max-width: 1240px;
     margin-inline: auto;
 }
-.sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    padding: 0;
-    border: 0;
-}
 .center {
     text-align: center;
 }
@@ -448,8 +439,7 @@ select.fld {
     gap: 5px;
     align-content: start;
 }
-.input-group > label,
-.field-label {
+.input-group > label {
     font-weight: 600;
     font-size: 15px;
 }
@@ -2610,10 +2600,14 @@ tr.new {
 .rate-glass {
     padding: 28px 22px;
     display: grid;
-    place-items: center;
+    place-items: start center;
 }
+/* hosszú űrlapnál és adatlapnál is szem előtt marad */
 .rate-glass .mugw {
+    position: sticky;
+    top: 40px;
     width: min(100%, 280px);
+    margin-top: 40px;
 }
 .rate-glass .num {
     font-size: 74px;
@@ -2623,13 +2617,6 @@ tr.new {
     display: grid;
     gap: 14px;
     align-content: start;
-}
-.chip-row {
-    margin-top: -4px;
-}
-.chip-row .chip {
-    min-height: 44px;
-    padding: 0 14px;
 }
 .view-sub {
     font-size: 18px;
@@ -2854,6 +2841,324 @@ tr.new {
 }
 .pool b {
     color: var(--ink);
+}
+
+/* ==================== RÉSZLETES PONTOZÁS ==================== */
+
+/* --- Típusválasztó --- */
+.type-pick {
+    display: grid;
+    gap: 10px;
+}
+.findbox {
+    position: relative;
+}
+.findbox .ic {
+    position: absolute;
+    left: 14px;
+    top: 13px;
+    color: var(--mut);
+}
+.findbox .fld {
+    padding-left: 46px;
+}
+.type-chips .chip {
+    white-space: normal;
+    text-align: left;
+}
+.type-chips .chip i {
+    flex: none;
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--ink) 35%, transparent);
+}
+.type-chips p {
+    width: 100%;
+    font-weight: 600;
+}
+.type-chips h4 {
+    width: 100%;
+    font-size: 17px;
+    margin-top: 10px;
+}
+.type-chips h4:first-child {
+    margin-top: 0;
+}
+.type-chips.open {
+    max-height: 380px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--soft);
+    border-radius: 22px;
+    padding: 16px;
+}
+.text-link {
+    justify-self: start;
+    min-height: 44px;
+    font-weight: 700;
+    text-align: left;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+}
+.block {
+    background: var(--soft);
+    border-radius: 26px;
+    padding: 20px;
+    display: grid;
+    gap: 8px;
+}
+.block > p {
+    color: var(--mut);
+    font-size: 15px;
+    margin-bottom: 4px;
+}
+.block > .btn {
+    justify-self: start;
+}
+.own-type label {
+    font-weight: 600;
+    font-size: 15px;
+}
+.own-type b {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+}
+
+/* --- Szempontok --- */
+.rate-scores,
+.deep {
+    display: grid;
+    gap: 18px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.rate-mode button {
+    flex: 1;
+}
+.rate-scores .score-row {
+    grid-template-columns: minmax(0, 170px) minmax(0, 1fr) 62px;
+    padding-block: 5px;
+}
+.rate-scores label {
+    line-height: 1.2;
+}
+.rate-scores label small {
+    display: block;
+    margin-top: 2px;
+    font-weight: 400;
+    font-size: 13.5px;
+    line-height: 1.3;
+    color: var(--mut);
+}
+.score-row.off input[type='range'] {
+    opacity: 0.45;
+}
+.deep .hint,
+.view-scores .hint {
+    color: var(--mut);
+    font-size: 15px;
+}
+.pips {
+    display: grid;
+    grid-template-columns: minmax(90px, 1fr) repeat(5, 44px);
+    align-items: center;
+    max-width: 400px;
+    font-weight: 600;
+}
+.pips button {
+    height: 44px;
+    display: grid;
+    place-items: center;
+}
+.pips button::before,
+.pips > i {
+    content: '';
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--ink) 30%, transparent);
+    transition:
+        transform 0.3s var(--spring),
+        background 0.2s;
+}
+.pips button[aria-pressed='true']::before {
+    background: var(--pri);
+    box-shadow: none;
+}
+.pips button:active::before {
+    transform: scale(1.3);
+}
+.pips.flat {
+    grid-template-columns: minmax(90px, 1fr) repeat(5, 30px);
+    min-height: 34px;
+    max-width: 320px;
+}
+.pips > i {
+    width: 18px;
+    height: 18px;
+}
+.pips > i.on {
+    background: var(--c);
+    box-shadow: none;
+}
+
+/* --- A pontszám két része --- */
+.split {
+    display: flex;
+    gap: 6px;
+}
+.split span {
+    min-width: 104px;
+    padding: 12px 16px;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--c) 45%, var(--bg));
+    font-weight: 600;
+    font-size: 14.5px;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+.split span:nth-child(2) {
+    background: color-mix(in srgb, var(--c) 70%, #fff);
+    color: #26120a;
+}
+.split b {
+    display: block;
+    font: 900 32px/1.05 var(--big);
+}
+.rate-sum {
+    display: grid;
+    gap: 8px;
+}
+.rate-sum:empty {
+    display: none;
+}
+.rate-sum strong {
+    font: 800 20px var(--big);
+}
+
+/* --- Adatlap --- */
+.view-scores {
+    display: grid;
+    gap: 14px;
+}
+.view-scores .hb {
+    grid-template-columns: minmax(0, 130px) minmax(0, 1fr) 44px;
+}
+.view-scores .hb > span:first-child {
+    line-height: 1.25;
+}
+.view-scores .hb b {
+    line-height: 1.25;
+}
+.tubes {
+    display: grid;
+    gap: 4px;
+}
+.tubes .tube:not(:only-child) {
+    height: 16px;
+}
+/* összevetésnél a második ital csíkos, így azonos színnél is megkülönböztethető */
+.tube + .tube i,
+.key i:nth-of-type(2) {
+    background: repeating-linear-gradient(-45deg, var(--c) 0 5px, color-mix(in srgb, var(--c) 40%, var(--bg)) 5px 10px);
+}
+.key {
+    font-weight: 600;
+    font-size: 15px;
+}
+.key i {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    margin: 0 6px -1px 0;
+    border-radius: 50%;
+    background: var(--c);
+}
+.key i:nth-of-type(2) {
+    margin-left: 14px;
+}
+.tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.tags span {
+    padding: 8px 15px;
+    border-radius: 99px;
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+    font-weight: 600;
+}
+
+/* --- Ízlésprofil a statisztikában --- */
+.diff {
+    display: grid;
+    grid-template-columns: 108px minmax(0, 1fr) 48px;
+    gap: 12px;
+    align-items: center;
+    min-height: 46px;
+    font-weight: 600;
+    line-height: 1.2;
+}
+.diff small {
+    display: block;
+    font-weight: 400;
+    font-size: 13.5px;
+    color: var(--mut);
+}
+.diff > div {
+    position: relative;
+    height: 24px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+    overflow: hidden;
+}
+.diff i {
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    background: #ffb81c;
+}
+.diff i.neg {
+    left: auto;
+    right: 50%;
+    background: #ff7a5c;
+}
+.diff b {
+    font: 800 19px var(--big);
+    text-align: right;
+}
+.top-list {
+    list-style: none;
+    margin: 14px 0 0;
+    padding: 0;
+}
+.top-list li {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 58px;
+    font-weight: 700;
+    font-size: 18px;
+}
+.top-list li.small {
+    min-height: 36px;
+    font-weight: 500;
+    font-size: 15px;
+    color: var(--mut);
+}
+.top-list .gl {
+    flex: none;
+    height: 46px;
+    width: 30px;
+}
+.top-list span {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.top-list b {
+    font: 800 20px var(--big);
 }
 
 /* ==================== ÉRTESÍTÉSEK ==================== */
@@ -3454,7 +3759,10 @@ tr.new {
         padding: 14px;
     }
     .rate-glass .mugw {
+        position: relative;
+        top: 0;
         width: 180px;
+        margin-top: 0;
     }
     .rate-glass .num,
     .rate-glass .mugw .big + .num {
@@ -3468,19 +3776,23 @@ tr.new {
     #user-consumption-content .tally {
         order: -1;
     }
-    .rate .chip-row {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-        margin-inline: -24px;
-        padding: 3px 24px;
-        scrollbar-width: none;
-    }
-    .rate .chip {
-        flex: none;
-    }
     .modal-body {
         padding: 18px 24px 22px;
         gap: 12px;
+    }
+    /* a pohár a hosszú űrlapon is látszik görgetés közben */
+    .rate > .rate-glass:has(+ form) {
+        position: sticky;
+        top: 0;
+        z-index: 6;
+        padding: 8px;
+    }
+    .rate > .rate-glass:has(+ form) .mugw {
+        width: 118px;
+    }
+    .rate > .rate-glass:has(+ form) .mugw .num {
+        font-size: 38px;
+        -webkit-text-stroke-width: 6px;
     }
     .head {
         padding-bottom: 62px;
@@ -3596,6 +3908,27 @@ tr.new {
     .modal-overlay:has(> .rate) {
         padding: 0;
         place-items: end center;
+    }
+    .rate-scores .score-row {
+        grid-template-columns: minmax(0, 1fr) 62px;
+        gap: 0 12px;
+    }
+    .rate-scores label {
+        grid-column: 1/-1;
+    }
+    .pips:not(.flat) {
+        grid-template-columns: minmax(82px, 1fr) repeat(5, minmax(36px, 44px));
+    }
+    .view-scores .hb {
+        grid-template-columns: minmax(0, 108px) minmax(0, 1fr) 40px;
+        gap: 9px;
+    }
+    .diff {
+        grid-template-columns: 90px minmax(0, 1fr) 46px;
+        gap: 9px;
+    }
+    .block {
+        padding: 16px;
     }
     .modal-content.rate {
         border-radius: 32px 32px 0 0;
