@@ -1,196 +1,94 @@
-/* ============================================================
-   LANDING.JS — 3D görgetős vendég-oldal vezérlése
-   - Scroll-reveal (IntersectionObserver)
-   - Parallax háttér + 3D tilt (rAF-fal fékezve, finom mutatóra)
-   - Auth modal nyitás/zárás (a meglévő login/register kártyákhoz)
-   Hibatűrő: ha bármi elszáll, az app többi része működik tovább.
-   ============================================================ */
+// ============================================================
+// NYITÓOLDAL – belépő ablak, felúszó kártyák, kipróbálható pohár
+// ============================================================
 (function () {
     'use strict';
 
-    var prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    var finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const $ = (id) => document.getElementById(id);
+    const modal = $('authModal');
+    const guestView = $('guestView');
 
-    function ready(fn) {
-        if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', fn, { once: true });
-        } else {
-            fn();
-        }
-    }
-
-    // ---------------------------------------------------------
-    // AUTH MODAL — a régi login/register kártyák burkának kezelése
-    // ---------------------------------------------------------
-    function setActiveCard(mode) {
-        var loginCard = document.getElementById('loginCard');
-        var registerCard = document.getElementById('registerCard');
-        if (!loginCard || !registerCard) return;
-        if (mode === 'register') {
-            loginCard.classList.remove('active');
-            registerCard.classList.add('active');
-        } else {
-            registerCard.classList.remove('active');
-            loginCard.classList.add('active');
-        }
-    }
+    // ---------- Belépő ablak ----------
 
     window.openAuthModal = function (mode) {
-        var modal = document.getElementById('authModal');
-        if (!modal) return;
-        setActiveCard(mode === 'register' ? 'register' : 'login');
+        const isRegister = mode === 'register';
+        $('loginCard').classList.toggle('active', !isRegister);
+        $('registerCard').classList.toggle('active', isRegister);
         modal.classList.add('active');
         modal.setAttribute('aria-hidden', 'false');
-        document.documentElement.classList.add('landing-no-scroll');
-        document.body.classList.add('landing-no-scroll');
+        document.documentElement.style.overflow = 'hidden'; // mögötte ne görgessen az oldal
     };
 
     window.closeAuthModal = function () {
-        var modal = document.getElementById('authModal');
-        if (!modal) return;
         modal.classList.remove('active');
         modal.setAttribute('aria-hidden', 'true');
-        document.documentElement.classList.remove('landing-no-scroll');
-        document.body.classList.remove('landing-no-scroll');
+        document.documentElement.style.overflow = '';
     };
 
-    ready(function () {
-        var guestView = document.getElementById('guestView');
-        if (guestView) guestView.classList.add('landing-mode');
-
-        var modal = document.getElementById('authModal');
-
-        // CTA gombok bekötése (hero, nav, záró szekció)
-        document.querySelectorAll('[data-auth-open]').forEach(function (btn) {
-            btn.addEventListener('click', function (e) {
-                e.preventDefault();
-                window.openAuthModal(btn.getAttribute('data-auth-open'));
-            });
-        });
-
-        // Háttérre kattintás → bezárás
-        if (modal) {
-            modal.addEventListener('click', function (e) {
-                if (e.target === modal) window.closeAuthModal();
-            });
-        }
-        // Escape → bezárás
-        document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape' && modal && modal.classList.contains('active')) {
-                window.closeAuthModal();
-            }
-        });
-
-        // Ha a vendég nézet eltűnik (sikeres belépés → switchToUserView),
-        // oldjuk fel a görgetés-zárat és zárjuk az auth modalt.
-        if (guestView && 'MutationObserver' in window) {
-            var mo = new MutationObserver(function () {
-                if (guestView.style.display === 'none') {
-                    document.documentElement.classList.remove('landing-no-scroll');
-                    document.body.classList.remove('landing-no-scroll');
-                    if (modal) {
-                        modal.classList.remove('active');
-                        modal.setAttribute('aria-hidden', 'true');
-                    }
-                }
-            });
-            mo.observe(guestView, { attributes: true, attributeFilter: ['style'] });
-        }
-
-        // -----------------------------------------------------
-        // SCROLL-REVEAL
-        // -----------------------------------------------------
-        var revealEls = document.querySelectorAll('.reveal');
-        if (prefersReduced || !('IntersectionObserver' in window)) {
-            revealEls.forEach(function (el) { el.classList.add('in-view'); });
-        } else {
-            var io = new IntersectionObserver(function (entries) {
-                entries.forEach(function (entry) {
-                    if (entry.isIntersecting) {
-                        entry.target.classList.add('in-view');
-                        io.unobserve(entry.target); // egyszer jelenítjük meg
-                    }
-                });
-            }, { threshold: 0.18, rootMargin: '0px 0px -8% 0px' });
-            revealEls.forEach(function (el) { io.observe(el); });
-        }
-
-        // -----------------------------------------------------
-        // FELSŐ NAV — háttér megjelenítése görgetéskor
-        // -----------------------------------------------------
-        var nav = document.getElementById('landingNav');
-
-        // -----------------------------------------------------
-        // GÖRGETÉS-JELZŐ — ugrás a következő szekcióra
-        // -----------------------------------------------------
-        var indicator = document.querySelector('.scroll-indicator');
-        var sections = document.querySelectorAll('.landing-section');
-        if (indicator && sections.length > 1) {
-            indicator.addEventListener('click', function () {
-                sections[1].scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
-            });
-        }
-
-        // -----------------------------------------------------
-        // PARALLAX HÁTTÉR (orbok + rács) — rAF-fal fékezve
-        // -----------------------------------------------------
-        var orbs = document.querySelectorAll('.landing-orb');
-        var grid = document.querySelector('.landing-bg-grid');
-        var ticking = false;
-
-        function onScroll() {
-            if (ticking) return;
-            ticking = true;
-            requestAnimationFrame(function () {
-                var y = window.scrollY || window.pageYOffset || 0;
-
-                if (nav) nav.classList.toggle('scrolled', y > 30);
-
-                if (!prefersReduced) {
-                    if (orbs[0]) orbs[0].style.transform = 'translate3d(0,' + (y * 0.12) + 'px,0)';
-                    if (orbs[1]) orbs[1].style.transform = 'translate3d(0,' + (y * -0.08) + 'px,0)';
-                    if (orbs[2]) orbs[2].style.transform = 'translate3d(0,' + (y * 0.16) + 'px,0)';
-                    if (grid) grid.style.setProperty('--grid-shift', (y * 0.15) + 'px');
-                }
-                ticking = false;
-            });
-        }
-        window.addEventListener('scroll', onScroll, { passive: true });
-        onScroll();
-
-        // -----------------------------------------------------
-        // 3D TILT a hero / kártyák felett (csak finom mutatóval)
-        // -----------------------------------------------------
-        if (finePointer && !prefersReduced) {
-            var hero = document.querySelector('.hero-3d');
-            if (hero) {
-                var heroSection = hero.closest('.landing-section') || hero;
-                heroSection.addEventListener('pointermove', function (e) {
-                    var r = heroSection.getBoundingClientRect();
-                    var dx = (e.clientX - r.left) / r.width - 0.5;
-                    var dy = (e.clientY - r.top) / r.height - 0.5;
-                    hero.style.transform =
-                        'rotateY(' + (dx * 10).toFixed(2) + 'deg) rotateX(' + (dy * -10).toFixed(2) + 'deg)';
-                }, { passive: true });
-                heroSection.addEventListener('pointerleave', function () {
-                    hero.style.transform = '';
-                }, { passive: true });
-            }
-
-            // Funkció- és showcase kártyák enyhe 3D dőlése
-            var tiltCards = document.querySelectorAll('.feature-card, .showcase-card');
-            tiltCards.forEach(function (card) {
-                card.addEventListener('pointermove', function (e) {
-                    var r = card.getBoundingClientRect();
-                    var dx = (e.clientX - r.left) / r.width - 0.5;
-                    var dy = (e.clientY - r.top) / r.height - 0.5;
-                    card.style.transform =
-                        'translateY(-6px) rotateY(' + (dx * 7).toFixed(2) + 'deg) rotateX(' + (dy * -7).toFixed(2) + 'deg)';
-                }, { passive: true });
-                card.addEventListener('pointerleave', function () {
-                    card.style.transform = '';
-                }, { passive: true });
-            });
-        }
+    document
+        .querySelectorAll('[data-auth-open]')
+        .forEach((button) => button.addEventListener('click', () => window.openAuthModal(button.dataset.authOpen)));
+    modal.addEventListener('click', (e) => e.target === modal && window.closeAuthModal());
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && modal.classList.contains('active')) window.closeAuthModal();
     });
+
+    // Sikeres belépéskor a vendég nézet eltűnik: ilyenkor az ablak is bezárul
+    new MutationObserver(() => guestView.style.display === 'none' && window.closeAuthModal()).observe(guestView, {
+        attributes: true,
+        attributeFilter: ['style']
+    });
+
+    // ---------- Görgetésre felúszó kártyák ----------
+
+    const observer = new IntersectionObserver(
+        (entries) =>
+            entries.forEach(({ isIntersecting, target }) => {
+                if (!isIntersecting) return;
+                target.classList.add('in-view');
+                observer.unobserve(target);
+            }),
+        { threshold: 0.18, rootMargin: '0px 0px -8% 0px' }
+    );
+    document.querySelectorAll('.reveal').forEach((el) => observer.observe(el));
+
+    // ---------- Kipróbálható pohár: a pontok töltik, a gombok cserélik ----------
+
+    const DEMO_TYPES = [
+        ['IPA', 'Sör'],
+        ['Koktél', 'Koktél'],
+        ['Bor', 'Bor'],
+        ['Whisky', 'Whisky']
+    ];
+    const fillGlass = SorUi.vessel($('secretAdminTrigger'));
+    const inputs = [...$('demoScores').querySelectorAll('input')];
+    const hero = guestView.querySelector('.hero');
+    let demoType = 'IPA';
+
+    function renderDemo() {
+        const scores = inputs.map((input) => Math.min(10, Math.max(0, Number(input.value) || 0)));
+        fillGlass(scores.reduce((sum, score) => sum + score, 0) / scores.length, demoType);
+    }
+
+    function pickDemoType(type) {
+        demoType = type;
+        $('demoTypes')
+            .querySelectorAll('button')
+            .forEach((button) => button.setAttribute('aria-pressed', button.dataset.type === type));
+        hero.classList.toggle('dr', type !== 'IPA');
+        hero.querySelector('canvas').dataset.fruit = SorUi.LOOKS[type].fruit || ''; // italnál gyümölcs száll buborék helyett
+        renderDemo();
+    }
+
+    $('demoTypes').innerHTML = DEMO_TYPES.map(
+        ([type, label]) =>
+            `<button type="button" class="chip" data-type="${type}" style="--c: ${SorUi.LOOKS[type].color}"><i></i>${label}</button>`
+    ).join('');
+    $('demoTypes').addEventListener('click', (e) => {
+        const button = e.target.closest('button');
+        if (button) pickDemoType(button.dataset.type);
+    });
+    document.querySelectorAll('#demoScores .score-row').forEach((row) => SorUi.initScoreRow(row));
+    $('demoScores').addEventListener('input', renderDemo);
+    pickDemoType('IPA');
 })();
