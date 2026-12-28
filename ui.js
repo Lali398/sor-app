@@ -21,7 +21,8 @@ window.SorUi = (() => {
     const DARK = '#26120a'; // körvonal minden világos felületen
     const CREAM = '#fff8e6';
 
-    /* form: pohárforma · color: az ital színe · tint: a kártya háttérszíne, ha eltér · foam: habszín
+    /* A főkategóriák; a többi típus a types.js-ből jön, az addLook-kal
+       form: pohárforma · color: az ital színe · tint: a kártya háttérszíne, ha eltér · foam: habszín · fizz: buborékos
        fruit: mi szálljon a háttérben · tool: mivel öntjük ki · finish: mi történjen a pohárral utána */
     const LOOKS = {
         // sörök
@@ -44,7 +45,8 @@ window.SorUi = (() => {
             color: '#f3cf6b',
             fruit: 'grape',
             tool: ['bottle', 40, 64, 250, '#24452f', '#ffcf2e'],
-            finish: 'swirl'
+            finish: 'swirl',
+            fizz: true
         },
         Vermut: {
             form: 'tumb',
@@ -97,6 +99,38 @@ window.SorUi = (() => {
             tool: ['bottle', 42, 48, 200, '#4d1c45', '#ffb3c4'],
             finish: 'slam'
         },
+        Tequila: {
+            form: 'shot',
+            color: '#ecd98c',
+            fruit: 'citrus',
+            tool: ['bottle', 44, 46, 206, '#dfe9c9', '#4c9a5b'],
+            finish: 'slam'
+        },
+        Brandy: {
+            form: 'snif',
+            color: '#a8501d',
+            fruit: 'grape',
+            tool: ['bottle', 48, 62, 208, '#6a2c14', '#ffcf2e'],
+            finish: 'swirl'
+        },
+        Szaké: {
+            form: 'shot',
+            color: '#f0eedd',
+            fruit: 'plum',
+            tool: ['bottle', 32, 40, 224, '#9cc9bd', CREAM],
+            finish: 'slam'
+        },
+        Cider: {
+            form: 'high',
+            color: '#f2c04a',
+            fruit: 'citrus',
+            extra: 'ice',
+            fizz: true,
+            tool: ['bottle', 34, 60, 214, '#8a5a1e', '#a4cf45']
+        },
+        Kávé: { form: 'cup', color: '#4c2413', tool: ['pot', '#c9d0d9'] },
+        Tea: { form: 'cup', color: '#c9702a', tool: ['pot', '#8fc7b8'] },
+        'Tejes ital': { form: 'high', color: '#fbf8f0', tool: ['pot', '#fff3d6'] },
         Koktél: { form: 'mart', color: '#ff6a4d', fruit: 'citrus', extra: 'garnish', tool: ['shaker'] },
         Üdítő: {
             form: 'high',
@@ -132,15 +166,42 @@ window.SorUi = (() => {
         ['IPA', /ipa\b|\bapa\b|pale|hazy|neipa|komlo/],
         ['Ale', /ale|voros|red|amber|felbarna|saison|tripel|dubbel|quad|apatsag|belga/]
     ];
+    // Kereséshez és összehasonlításhoz: ékezet, kisbetű, aposztróf és kötőjel nem számít
     const plainText = (value) =>
         String(value ?? '')
             .toLowerCase()
             .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '');
+            .replace(/[\u0300-\u036f'’.]/g, '')
+            .replace(/[-–]/g, ' ')
+            .trim();
 
-    const beerLook = (type) => BEER_STYLES.find(([, pattern]) => pattern.test(plainText(type)))?.[0] || 'Lager';
-    const drinkLook = (category) => (LOOKS[category] && !LOOKS[category].beer ? category : 'Egyéb');
-    const lookOf = (item) => (item.beerName != null ? beerLook(item.type) : drinkLook(item.category));
+    const lookNames = { beer: new Map(), drink: new Map() }; // egyszerűsített név → LOOKS-kulcs
+    const listLook = (name) => lookNames[LOOKS[name].beer ? 'beer' : 'drink'].set(plainText(name), name);
+    Object.keys(LOOKS).forEach(listLook);
+
+    // Új típus pohara: a főkategóriájától (base) örököl mindent, amit nem ad meg
+    function addLook(name, { base, ...changes }) {
+        const { tint, ...inherited } = LOOKS[base];
+        const look = { ...inherited, ...changes };
+        const brightness = look.color.match(/\w\w/g).reduce((sum, part) => sum + parseInt(part, 16), 0);
+        // A nagyon sötét italok kártyája világosabb, hogy olvasható maradjon
+        if (brightness < 210) look.tint = `color-mix(in srgb, ${look.color} 55%, #dba67c)`;
+        LOOKS[name] = look;
+        listLook(name);
+    }
+
+    const beerLook = (type) =>
+        lookNames.beer.get(plainText(type)) ||
+        BEER_STYLES.find(([, pattern]) => pattern.test(plainText(type)))?.[0] ||
+        'Lager';
+    const drinkLook = (type) => lookNames.drink.get(plainText(type)) || 'Egyéb';
+    // details.style: az ital pontos fajtája · details.like: saját típusnál az, amelyikhez hasonlít
+    function lookOf({ beerName, type, category, details }) {
+        const isBeer = beerName != null;
+        const names = lookNames[isBeer ? 'beer' : 'drink'];
+        const known = [isBeer ? type : details?.style, details?.like].map((name) => names.get(plainText(name)));
+        return known.find(Boolean) || (isBeer ? beerLook(type) : drinkLook(category));
+    }
 
     const isBeerLook = (look) => Boolean(LOOKS[look].beer);
     const tintOf = (look) => LOOKS[look].tint || LOOKS[look].color;
@@ -166,10 +227,22 @@ window.SorUi = (() => {
         tumb: ['M14 58H86L80 126Q79 134 72 134H28Q21 134 20 126Z', '', 58, 134],
         shot: ['M28 64H72L66 128Q65 134 59 134H41Q35 134 34 128Z', '', 64, 134],
         palk: ['M32 30Q38 58 28 76Q20 98 50 100Q80 98 72 76Q62 58 68 30Z', 'M50 100V130M30 134H70', 30, 100],
-        high: ['M26 14H74L70 126Q69 134 62 134H38Q31 134 30 126Z', '', 14, 134]
+        high: ['M26 14H74L70 126Q69 134 62 134H38Q31 134 30 126Z', '', 14, 134],
+        cup: ['M16 58H76L72 120Q71 132 58 132H34Q21 132 20 120Z', 'M75 74H84Q92 74 92 84V94Q92 106 80 106H74', 58, 132],
+        snif: ['M32 34Q2 100 50 104Q98 100 68 34Z', 'M50 104V130M32 134H68', 34, 104]
     };
     // A pontszám helye a nagy poháron belül
-    const NUMBER_TOP = { mart: '34%', wine: '29%', flute: '36%', tumb: '73%', shot: '75%', palk: '58%', high: '62%' };
+    const NUMBER_TOP = {
+        mart: '34%',
+        wine: '29%',
+        flute: '36%',
+        tumb: '73%',
+        shot: '75%',
+        palk: '58%',
+        high: '62%',
+        cup: '70%',
+        snif: '56%'
+    };
 
     const citrus = (x, y, r, color, edge = 'var(--edge)') => `
         <g class="gar">
@@ -202,7 +275,7 @@ window.SorUi = (() => {
     /* form: a pohár felülírása · still: ne buborékozzon (hosszú listák)
        flat: képmentéshez – CSS-változók és osztályok nélküli, önmagában is teljes SVG */
     function glass(score, look, { form, still = false, flat = false, edge } = {}) {
-        const { beer, color, extra, form: ownForm } = LOOKS[look];
+        const { beer, color, extra, fizz, form: ownForm } = LOOKS[look];
         const [body, foot, top, bottom] = SHAPES[form || ownForm];
         const id = `glass${nextId++}`;
         const y = levelY(toNumber(score), top, bottom).toFixed(1);
@@ -212,7 +285,7 @@ window.SorUi = (() => {
             ? `<g transform="translate(0,-9)"><path ${flat ? '' : 'class="wv b"'} d="${wavePath(9)}" fill="${foamOf(look)}"/></g>`
             : '';
         const bubbles =
-            still || flat || (!beer && look !== 'Pezsgő')
+            still || flat || (!beer && !fizz)
                 ? ''
                 : '<circle class="bb" cx="46" cy="122" r="2"/><circle class="bb" cx="54" cy="126" r="2.6" style="animation-delay:-1.3s"/>';
         const shineX = top > 40 ? 34 : top < 8 ? 34 : 30;
@@ -626,7 +699,12 @@ window.SorUi = (() => {
             <path d="M-22 26H22L44 76H-44Z" fill="#eef1f5" ${TOOL_LINE}/>
             <path d="M-44 76H44L32 224Q31 232 23 232H-23Q-31 232 -32 224Z" fill="#dfe4ea" ${TOOL_LINE}/>
             <path d="M14 80H40L29 226H12Z" fill="#aeb7c3"/>
-            <rect x="-31" y="88" width="9" height="118" rx="4" fill="#fff" transform="rotate(-3 -31 88)"/>`
+            <rect x="-31" y="88" width="9" height="118" rx="4" fill="#fff" transform="rotate(-3 -31 88)"/>`,
+        pot: (color) => `
+            <path d="M34 46H62Q86 46 86 70V120Q86 146 52 146" fill="none" stroke="var(--edge)" stroke-width="25"/>
+            <path d="M34 46H62Q86 46 86 70V120Q86 146 52 146" fill="none" stroke="${color}" stroke-width="11"/>
+            <path d="M-13 0H13L30 30L52 172Q54 190 38 190H-38Q-54 190 -52 172L-30 30Z" fill="${color}" ${TOOL_LINE}/>
+            <rect x="-34" y="56" width="9" height="104" rx="4" fill="#fff" opacity=".55" transform="rotate(8 -34 56)"/>`
     };
     const TAP = `
         <path d="M3000 112H240Q200 112 200 150V186" fill="none" stroke="var(--edge)" stroke-width="46"/>
@@ -649,7 +727,7 @@ window.SorUi = (() => {
         const scene = document.getElementById('pour');
         if (!scene || prefersCalm()) return land();
 
-        const { beer: isBeer, color, form, fruit = '', tool, finish, extra } = LOOKS[look];
+        const { beer: isBeer, color, form, fruit = '', tool, finish } = LOOKS[look];
         const part = (selector) => scene.querySelector(selector);
         const stage = part('.stage');
         const sea = part('.sea');
@@ -1108,6 +1186,8 @@ window.SorUi = (() => {
 
     return {
         LOOKS,
+        addLook,
+        plainText,
         beerLook,
         drinkLook,
         lookOf,
