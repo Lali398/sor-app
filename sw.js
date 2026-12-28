@@ -1,4 +1,4 @@
-const CACHE_NAME        = 'beer-app-v37';
+const CACHE_NAME        = 'beer-app-v38';
 const API_CACHE_NAME    = 'beer-api-cache-v3';
 const SYNC_QUEUE_DB     = 'beer-sync-queue';
 const SYNC_TAG          = 'beer-sync-offline';
@@ -17,6 +17,7 @@ const STATIC_ASSETS = [
   '/ui.js',
   '/types.js',
   '/rating.js',
+  '/history.js',
   '/js.js',
   '/landing.js',
   '/offline.js',
