@@ -352,6 +352,7 @@
     font-size: 15px;
 }
 .pg-seat span {
+    position: relative;
     width: 50px;
     height: 50px;
     display: grid;
@@ -382,6 +383,34 @@
     box-shadow:
         0 0 0 3px var(--dark),
         0 0 0 9px #fff;
+}
+/* „Csak a találatot” módban a fehér keret visszaszámláló gyűrű */
+.pg-ring {
+    display: none;
+    position: absolute;
+    inset: -14px;
+    transform: rotate(-90deg);
+    fill: none;
+    stroke: var(--dark);
+    stroke-width: 10;
+    pointer-events: none;
+}
+.pg-ring .left {
+    stroke: #fff;
+    stroke-width: 7;
+    stroke-linecap: round;
+    stroke-dasharray: 1 2;
+    stroke-dashoffset: calc(1 - var(--level, 1));
+    transition: stroke-dashoffset 0.25s linear;
+}
+.timed .next .pg-ring {
+    display: block;
+}
+.pong.timed .pg-seat.next span {
+    box-shadow: 0 0 0 3px var(--dark);
+}
+.pong.timed.soon .pg-seat.next:not(.throw) span {
+    animation: pg-soon 0.5s ease-in-out infinite alternate;
 }
 .pg-seat.ask span {
     animation: pg-ask 0.7s ease-in-out infinite alternate;
@@ -736,7 +765,75 @@
     font-size: 22px;
     border-radius: 22px;
 }
+.pong.timed[data-phase='live'] .pg-panel {
+    min-height: 218px;
+} /* találatkor ne ugorjon meg az asztal */
+.pg-timer {
+    --size: 70px;
+    position: relative;
+    display: grid;
+    align-content: center;
+    gap: 10px;
+    min-height: calc(var(--size) * 1.57);
+    padding-left: calc(var(--size) + 14px);
+}
+.pg-timer h3 {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+.pg-glass {
+    position: absolute;
+    left: 0;
+    top: calc(50% - var(--size) * 0.785);
+    width: var(--size);
+}
+.pg-glass svg {
+    position: relative;
+    display: block;
+    width: 100%;
+}
+/* a pohár belseje a rajzon 134-ig tart, tele 26-ig ér a sör */
+.pg-glass .lv {
+    transform: translateY(calc(134px - 108px * var(--level, 0)));
+    transition: transform 0.25s linear;
+}
+.pg-glass .num {
+    position: absolute;
+    inset: auto 0 18%;
+    text-align: center;
+    font-size: calc(var(--size) * 0.62);
+    font-weight: 900;
+    line-height: 1;
+    color: #26120a;
+    -webkit-text-stroke: 8px #fff8e6;
+    paint-order: stroke fill;
+}
+/* A sugár, amíg töltik */
+.pg-glass::before {
+    content: '';
+    position: absolute;
+    left: calc(50% - 4px);
+    top: -10px;
+    bottom: 8px;
+    width: 8px;
+    border-radius: 8px;
+    background: #ffb81c;
+    transform: scaleY(0);
+    transform-origin: 50% 100%;
+    transition: transform 0.2s ease-in;
+}
+.pours .pg-glass::before {
+    transform: none;
+    transform-origin: 50% 0;
+}
+.pong.soon .pg-glass {
+    animation: pg-soon 0.5s ease-in-out infinite alternate;
+}
 .pg-tally {
+    min-width: 0;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -783,6 +880,7 @@
     animation: pg-land 0.4s var(--spring);
 }
 .pg-last {
+    min-height: 62px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1641,6 +1739,11 @@ button.pb-face:hover {
         transform: translateY(-26px) scale(0.7);
     }
 }
+@keyframes pg-soon {
+    to {
+        transform: scale(1.1);
+    }
+}
 @keyframes pg-hop {
     40% {
         transform: scale(1.35);
@@ -1694,6 +1797,9 @@ button.pb-face:hover {
         padding-block: 12px;
         gap: 8px;
     }
+    .pong.timed[data-phase='live'] .pg-panel {
+        min-height: 206px;
+    }
     .pong[data-phase='live'] .foam {
         height: 24px;
     }
@@ -1715,7 +1821,13 @@ button.pb-face:hover {
     .pong.tall .pg-seat::after {
         left: 22px;
     }
-    .pong.tall .pg-seat.next span {
+    .pong.tall .pg-ring {
+        inset: -11px;
+    }
+    .pong.tall .pg-seat.next b {
+        transform: translateX(3px);
+    }
+    .pong.tall:not(.timed) .pg-seat.next span {
         box-shadow:
             0 0 0 3px var(--dark),
             0 0 0 7px #fff;
