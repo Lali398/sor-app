@@ -1160,8 +1160,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Szerkesztés ---
+    // A szerkesztett tétel; fromView: az adatlapról nyitották meg, mentés után oda térünk vissza
+    const edited = { beer: null, drink: null };
+
     // detailed: a részletes szempontok akkor is nyitva legyenek, ha még nincsenek kitöltve
-    function openEditModal(kind, index, options) {
+    // isTasting: új kóstolás kerül az előzményekbe, nem javítás
+    function openEditModal(kind, index, { detailed, isTasting = false, fromView = false } = {}) {
         const { fields, getItems } = COLLECTIONS[kind];
         const item = getItems()[index];
         if (!item) return;
@@ -1171,31 +1175,66 @@ document.addEventListener('DOMContentLoaded', () => {
             const isScore = ['Percentage', 'Look', 'Smell', 'Taste'].includes(field);
             $(`${prefix}${field}`).value = item[apiFieldName(kind, field)] || (isScore ? 0 : '');
         });
-        rateForms[prefix].load(item, options);
+        rateForms[prefix].load(item, detailed === undefined ? {} : { detailed });
+        $(`${prefix}Retaste`).checked = isTasting;
+        edited[kind] = { item, fromView };
+        renderEditChanges(kind);
         openModal(`${prefix}Modal`);
     }
 
     function closeEditModal(kind) {
+        edited[kind] = null;
         closeModal(`edit${capitalize(kind)}Modal`);
         rateForms[`edit${capitalize(kind)}`].reset();
     }
 
+    // Már mentés előtt látszik, mi kerül majd az előzmények közé
+    function renderEditChanges(kind) {
+        if (!edited[kind]) return;
+        const prefix = `edit${capitalize(kind)}`;
+        const form = $(`${prefix}Form`);
+        const isTasting = $(`${prefix}Retaste`).checked;
+        const before = edited[kind].item;
+        const after = readItemForm(kind, prefix);
+        const changes = SorHistory.changesOf(kind, before, after);
+        const [oldScore, newScore] = [before, after].map((item) => formatNumber(SorRating.scoreOf(item).total, 1));
+
+        form.querySelector('[data-retaste-info]').textContent = isTasting
+            ? 'Új kóstolásként kerül az előzményekbe, a mai dátummal.'
+            : 'Kapcsold be, ha újra megittad. Kikapcsolva csak javítás.';
+        form.querySelector('.btn-text').textContent = isTasting ? 'Új kóstolás mentése' : 'Módosítások mentése';
+        const box = form.querySelector('.edit-changes');
+        const text = oldScore === newScore ? `A pontja marad ${newScore}.` : `Legutóbb ${oldScore}, most ${newScore}.`;
+        box.innerHTML = `<p>${text}</p>${SorHistory.changesHtml(changes)}`;
+        box.hidden = !isTasting && changes.length === 0;
+    }
+
+    const NOTHING_CHANGED = 'Nem változott semmi, ezért nem készült új változat.';
+
     function initEditForm(kind) {
         const { label, editAction, reload } = COLLECTIONS[kind];
         const prefix = `edit${capitalize(kind)}`;
-        $(`${prefix}Form`).addEventListener('submit', async (e) => {
+        const form = $(`${prefix}Form`);
+        ['input', 'change', 'click'].forEach((type) => form.addEventListener(type, () => renderEditChanges(kind)));
+        form.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (!rateForms[prefix].complete()) return showError(MISSING_TYPE);
-            const submitBtn = e.target.querySelector('.auth-btn');
+            const submitBtn = form.querySelector('.auth-btn');
+            const index = parseInt($(`${prefix}Index`).value, 10);
+            const isTasting = $(`${prefix}Retaste`).checked;
+            const fromView = edited[kind]?.fromView;
             setLoading(submitBtn, true);
             try {
-                await api(editAction, {
-                    index: parseInt($(`${prefix}Index`).value, 10),
-                    ...readItemForm(kind, prefix)
+                const { isNewVersion = true } = await api(editAction, {
+                    index,
+                    ...readItemForm(kind, prefix),
+                    how: isTasting ? 'taste' : 'fix'
                 });
-                showSuccess(`${label} sikeresen módosítva!`);
+                if (!isNewVersion) showNotification(NOTHING_CHANGED);
+                else showSuccess(isTasting ? 'Az új kóstolás elmentve!' : `${label} sikeresen módosítva!`);
                 closeEditModal(kind);
-                reload();
+                await reload();
+                if (fromView) openViewModal(kind, index, isNewVersion ? { tab: 'history', isNew: true } : {});
             } catch (error) {
                 showError(error.message || 'Nem sikerült módosítani.');
             } finally {
@@ -1221,15 +1260,16 @@ document.addEventListener('DOMContentLoaded', () => {
         beer: SorUi.vessel(document.querySelector('#viewBeerModal [data-vessel]')),
         drink: SorUi.vessel(document.querySelector('#viewDrinkModal [data-vessel]'))
     };
-    let viewedIndex = -1;
+    // A megnyitott tétel. versions: a változatai, ha már letöltődtek · opened: a megnézett régi változat sorszáma
+    let viewed = null;
     const itemEntry = (kind, item) => ({ kind, item, name: item[COLLECTIONS[kind].nameField] });
 
     document.querySelectorAll('[data-view-action]').forEach((button) => {
         button.addEventListener('click', () => {
             const { kind, viewAction } = button.dataset;
             closeModal(`view${capitalize(kind)}Modal`);
-            if (viewAction === 'edit') openEditModal(kind, viewedIndex);
-            else window[`deleteUser${capitalize(kind)}`](viewedIndex);
+            if (viewAction === 'delete') window[`deleteUser${capitalize(kind)}`](viewed.index);
+            else openEditModal(kind, viewed.index, { isTasting: viewAction === 'taste', fromView: true });
         });
     });
 
@@ -1264,16 +1304,114 @@ document.addEventListener('DOMContentLoaded', () => {
     ['beer', 'drink'].forEach((kind) => {
         const Kind = capitalize(kind);
         $(`view${Kind}Compare`).addEventListener('change', () => {
-            renderScores(kind, COLLECTIONS[kind].getItems()[viewedIndex]);
+            renderScores(kind, viewed.item);
         });
         $(`view${Kind}Scores`).addEventListener('click', ({ target }) => {
             if (!target.closest('[data-extend]')) return;
             closeModal(`view${Kind}Modal`);
-            openEditModal(kind, viewedIndex, { detailed: true });
+            openEditModal(kind, viewed.index, { detailed: true, fromView: true });
+        });
+        $(`view${Kind}Modal`).addEventListener('click', ({ target }) => {
+            const button = target.closest('[data-view-tab], [data-version], [data-restore]');
+            if (!button) return;
+            const { viewTab, version, restore } = button.dataset;
+            if (viewTab === 'scores') showScores();
+            else if (viewTab) openHistory();
+            else if (version) toggleVersion(Number(version));
+            else restoreVersion(viewed.versions[restore], button);
         });
     });
 
-    function openViewModal(kind, index) {
+    function fillViewGlass(kind, item, score) {
+        const look = SorUi.lookOf(item);
+        viewGlass[kind](score, look);
+        $(`view${capitalize(kind)}Modal`).querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+    }
+
+    // --- Az adatlap két része: értékelés és előzmények ---
+    const historyPane = (kind) => document.querySelector(`#view${capitalize(kind)}Modal [data-view-pane="history"]`);
+
+    function showViewTab(kind, tab) {
+        const modal = $(`view${capitalize(kind)}Modal`);
+        modal.querySelectorAll('[data-view-tab]').forEach((button) => {
+            button.setAttribute('aria-pressed', button.dataset.viewTab === tab);
+        });
+        modal.querySelectorAll('[data-view-pane]').forEach((pane) => (pane.hidden = pane.dataset.viewPane !== tab));
+    }
+
+    function showScores() {
+        const { kind, item } = viewed;
+        viewed.opened = null;
+        showViewTab(kind, 'scores');
+        fillViewGlass(kind, item, toNumber(item.avg));
+    }
+
+    // Az előzmények csak megnyitáskor töltődnek le. isNew: a mostani változat az imént készült
+    async function openHistory({ isNew = false } = {}) {
+        const current = viewed;
+        const { kind, index, item } = current;
+        showViewTab(kind, 'history');
+        if (!item.history?.changes) current.versions = [{ at: item.date, how: 'first', item }];
+        if (!current.versions) {
+            if (!navigator.onLine) {
+                showError('Az előzmények megnézéséhez internetkapcsolat kell.');
+                return showScores();
+            }
+            historyPane(kind).innerHTML = '<p><span class="loading-dots">Előzmények betöltése</span></p>';
+            try {
+                current.versions = (await api('GET_ITEM_HISTORY', { kind, index })).versions;
+            } catch (error) {
+                if (viewed === current) showScores();
+                return handleApiError(error, 'Nem sikerült betölteni az előzményeket.');
+            }
+            if (viewed !== current) return; // közben másik adatlap nyílt meg
+        }
+        renderHistory({ isNew });
+    }
+
+    function renderHistory({ isNew = false } = {}) {
+        const { kind, versions, opened } = viewed;
+        const pane = historyPane(kind);
+        const scrolled = pane.querySelector('.sips')?.scrollLeft;
+        pane.innerHTML = SorHistory.sectionHtml(kind, versions, { opened, isNew });
+        const glasses = pane.querySelector('.sips');
+        if (glasses) glasses.scrollLeft = scrolled ?? glasses.scrollWidth; // elsőre a legfrissebb kóstolás látszik
+        const { item } = versions[opened ?? versions.length - 1];
+        fillViewGlass(kind, item, SorRating.scoreOf(item).total);
+    }
+
+    function toggleVersion(index) {
+        const isClosing = index === viewed.opened || index === viewed.versions.length - 1;
+        viewed.opened = isClosing ? null : index;
+        renderHistory();
+        historyPane(viewed.kind)
+            .querySelector('.old-version')
+            ?.closest('li')
+            .scrollIntoView({ block: 'nearest', behavior: SorUi.prefersCalm() ? 'auto' : 'smooth' });
+    }
+
+    // A mostani változat is megmarad az előzményekben
+    async function restoreVersion(version, button) {
+        if (!requireOnline()) return;
+        const current = viewed;
+        const { kind, index } = current;
+        const { editAction, reload } = COLLECTIONS[kind];
+        button.disabled = true;
+        try {
+            const { isNewVersion = true } = await api(editAction, { index, ...version.item, how: 'restore' });
+            if (isNewVersion) showSuccess(`Visszaállítva: ${SorHistory.formatDate(version.at)}`);
+            else showNotification('Ez a változat megegyezik a mostanival.');
+            await reload();
+            const isStillOpen = $(`view${capitalize(kind)}Modal`).classList.contains('active');
+            if (viewed === current && isStillOpen) openViewModal(kind, index, { tab: 'history', isNew: isNewVersion });
+        } catch (error) {
+            handleApiError(error, 'Nem sikerült visszaállítani.');
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    function openViewModal(kind, index, { tab = 'scores', isNew = false } = {}) {
         const { nameField, percentageField, getItems } = COLLECTIONS[kind];
         const item = getItems()[index];
         if (!item) return;
@@ -1291,10 +1429,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (kind === 'drink') texts.Category = item.styleName || 'N/A';
         Object.entries(texts).forEach(([field, text]) => ($(`${prefix}${field}`).textContent = text));
 
-        viewedIndex = index;
-        const look = SorUi.lookOf(item);
-        viewGlass[kind](toNumber(item.avg), look);
-        $(`${prefix}Modal`).querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+        viewed = { kind, index, item, versions: null, opened: null };
+        historyPane(kind).innerHTML = '';
+        const changes = item.history?.changes;
+        $(`${prefix}Modal`).querySelector('[data-view-tab="history"]').textContent =
+            `Előzmények${changes ? ` (${changes})` : ''}`;
+        if (tab === 'history') openHistory({ isNew });
+        else showScores();
         fillCompareSelect(kind, item);
         renderScores(kind, item);
 
@@ -1394,10 +1535,14 @@ document.addEventListener('DOMContentLoaded', () => {
             item[categoryField],
             item[percentageField] ? `${formatNumber(item[percentageField])}%` : ''
         ].filter(Boolean);
+        const tastings = item.history?.tastings;
+        const place = [item.location || formatDate(item.date, ''), tastings > 1 ? `${tastings} kóstolás` : ''].filter(
+            Boolean
+        );
         return `
             <article class="brew ${item.originalIndex === newestIndex[kind] ? 'new' : ''}" style="--c: ${SorUi.tintOf(look)}">
                 <button type="button" class="view-btn" onclick="openView${capitalize(kind)}Modal(${item.originalIndex})">${escapeHtml(item[nameField])}</button>
-                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(item.location || formatDate(item.date, ''))}</small>
+                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(place.join(', '))}</small>
                 <span class="num">${formatNumber(average, 1)}</span>
                 ${SorUi.glass(average, look)}
             </article>`;
@@ -4690,13 +4835,31 @@ document.addEventListener('DOMContentLoaded', () => {
         XLSX.writeFile(workbook, fileName);
     }
 
-    function exportAsJson(fileName) {
+    // A tételek a teljes előzményeikkel. A listákban csak a változatok száma van meg, ezért le kell tölteni őket.
+    async function loadItemsWithHistory() {
+        const items = [currentUserBeers, currentUserDrinks];
+        const isEdited = ({ history }) => history?.changes > 0;
+        const { beers, drinks } = items.flat().some(isEdited)
+            ? await api('GET_ALL_HISTORY')
+            : { beers: [], drinks: [] };
+        return items.map((list, i) =>
+            list.map((item, index) => ({ ...item, history: [beers, drinks][i][index] || undefined }))
+        );
+    }
+
+    // Hamis, ha az előzmények nem kerülhettek bele (pl. nincs internet)
+    async function exportAsJson(fileName) {
+        const items = await loadItemsWithHistory().catch((error) => {
+            console.warn('Az előzmények nem tölthetők le:', error);
+            return null;
+        });
+        const [beers, drinks] = items || [currentUserBeers, currentUserDrinks];
         const data = {
             version: '1.0',
             timestamp: new Date().toISOString(),
             user: getUserData()?.name || 'Ismeretlen',
-            beers: currentUserBeers,
-            drinks: currentUserDrinks
+            beers,
+            drinks
         };
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a');
@@ -4704,6 +4867,7 @@ document.addEventListener('DOMContentLoaded', () => {
         link.download = fileName;
         link.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return Boolean(items);
     }
 
     function exportAsExcel(fileName) {
@@ -4731,10 +4895,10 @@ document.addEventListener('DOMContentLoaded', () => {
         closeExportModal();
         const fileName = `sor_tabla_backup_${new Date().toISOString().slice(0, 10)}.${format}`;
         // Rövid késleltetés, hogy látszódjon az ablak bezáródása
-        setTimeout(() => {
+        setTimeout(async () => {
             if (format === 'json') {
-                exportAsJson(fileName);
-                showSuccess('JSON biztonsági mentés letöltve!');
+                if (await exportAsJson(fileName)) showSuccess('JSON biztonsági mentés letöltve!');
+                else showNotification('JSON mentés letöltve, de az előzmények most nem kerültek bele.');
             } else {
                 exportAsExcel(fileName);
                 showSuccess('Excel biztonsági mentés letöltve!');
