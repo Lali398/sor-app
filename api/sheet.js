@@ -61,7 +61,8 @@ const BEER = {
     approved: 12,
     email: 13,
     id: 14,
-    details: 15
+    details: 15,
+    history: 16
 };
 const DRINK = {
     date: 0,
@@ -78,7 +79,8 @@ const DRINK = {
     avg: 11,
     notes: 12,
     email: 13,
-    details: 14
+    details: 14,
+    history: 15
 };
 const IDEA = { submitter: 0, text: 1, timestamp: 2, status: 3, date: 4, email: 5, votes: 6, voters: 7 };
 const RECOMMENDATION = {
@@ -281,8 +283,10 @@ const inSpreadsheet = (params) => ({ spreadsheetId: process.env.SPREADSHEET_ID, 
 
 const columnLetter = (index) => String.fromCharCode(65 + index);
 const allColumns = (columns) => `A:${columnLetter(Object.keys(columns).length - 1)}`;
+// Sörök és italok a korábbi változataik nélkül: ahol azok nem kellenek, ne is töltődjenek le
+const itemColumns = (columns) => `A:${columnLetter(columns.details)}`;
 
-// Ha egy munkalapról hiányzik az új „details” oszlop helye, pótolja, és újra megpróbálja a műveletet
+// Ha egy munkalapról hiányzik az új oszlopok (details, history) helye, pótolja, és újra megpróbálja a műveletet
 async function withAllColumns(request) {
     try {
         return await request();
@@ -632,7 +636,10 @@ function drinkStyle(row) {
 
 // Sör- és italértékelések e-mail-cím szerint csoportosítva
 async function loadRatings() {
-    const [beerRows, drinkRows] = await readSheets([SHEET.beers, allColumns(BEER)], [SHEET.drinks, allColumns(DRINK)]);
+    const [beerRows, drinkRows] = await readSheets(
+        [SHEET.beers, itemColumns(BEER)],
+        [SHEET.drinks, itemColumns(DRINK)]
+    );
     const ratings = [
         ...beerRows.map((row) => ({
             kind: 'beer',
@@ -894,6 +901,7 @@ const toItem = (columns, row) =>
             .filter(([field]) => !HIDDEN_ITEM_FIELDS.includes(field))
             .map(([field, column]) => {
                 if (field === 'details') return [field, parseJson(row[column], {})];
+                if (field === 'history') return [field, historyCounts(readHistory(columns, row))];
                 const isText = TEXT_ITEM_FIELDS.includes(field);
                 return [field, isText ? row[column] || '' : toNumber(row[column])];
             })
@@ -915,11 +923,92 @@ function toItemRecord({ nameField, percentageField, textFields }, item, user, da
     };
 }
 
+/* --- Korábbi változatok ---
+   A „history” cella: { now: { at, how }, old: [{ at, how, item }] }, időrendben; üres, amíg nem szerkesztették.
+   how: first – első értékelés · taste – újrakóstolás · fix – javítás · restore – visszaállítás */
+const EDIT_KINDS = ['taste', 'fix', 'restore'];
+const MAX_VERSIONS = 20;
+const isTasting = ({ how }) => how === 'first' || how === 'taste';
+
+function readHistory(columns, row) {
+    const { now, old } = parseJson(row[columns.history], {});
+    const versions = Array.isArray(old) ? old.filter((version) => isPlainObject(version?.item)) : [];
+    const isEdited = versions.length > 0 && isPlainObject(now);
+    return { now: isEdited ? now : { at: row[columns.date] || '', how: 'first' }, old: versions };
+}
+
+const historyCell = ({ now, old }) => (old.length ? jsonText({ now, old }) : '');
+
+// A listákhoz elég tudni, hányszor változott és hány kóstolása van
+const historyCounts = ({ now, old }) => ({ changes: old.length, tastings: [...old, now].filter(isTasting).length });
+
+// Amit egy változat megőriz a tételből
+function versionItem({ columns, textFields, percentageField }, row) {
+    const item = toItem(columns, row);
+    const fields = [...textFields, percentageField, 'look', 'smell', 'taste', 'notes', 'details'];
+    return Object.fromEntries(fields.map((field) => [field, item[field]]));
+}
+// Ugyanez egy még ki nem írt rekordból: a szövegek előtti aposztrófot a Táblázat sem adja vissza
+const recordToVersionItem = (kind, record) =>
+    versionItem(
+        kind,
+        toRow(kind.columns, record).map((value) => (typeof value === 'string' ? value.replace(/^'/, '') : value))
+    );
+
+// Változott-e bármi, amit a felhasználó is lát? A mezők és az ízjegyek sorrendje, a szóközök nem számítanak,
+// és az sem, ha egy régi ital fajtája most kerül át a kategóriából a részletek közé.
+function isSameItem(a, b) {
+    const comparable = ({ category, details, ...item }) => ({
+        ...item,
+        details: { ...details, like: undefined, style: details.style || category }
+    });
+    const normalize = (value) => {
+        if (Array.isArray(value)) return [...value].sort();
+        if (typeof value === 'string') return value.trim();
+        if (!isPlainObject(value)) return value;
+        const names = Object.keys(value).sort();
+        return Object.fromEntries(names.map((name) => [name, normalize(value[name])]));
+    };
+    const [first, second] = [a, b].map((item) => JSON.stringify(normalize(comparable(item))));
+    return first === second;
+}
+
+// A mostani állapot a régiek közé kerül. Ha már túl sok van, előbb a kijavított hibák vesznek el
+// (a javítás lép a kóstolás helyére), aztán a legrégebbi kóstolások; a legelső mindig megmarad.
+function addVersion({ now, old }, item, how) {
+    const versions = [...old, { ...now, item }];
+    const isTooLong = () => versions.length > MAX_VERSIONS || JSON.stringify(versions).length > JSON_TEXT - 200;
+    while (versions.length > 1 && isTooLong()) {
+        const next = versions.findIndex((version, i) => i > 0 && !isTasting(version));
+        if (next === -1) versions.splice(1, 1);
+        else {
+            const { at, how: replaced } = versions[next - 1];
+            versions.splice(next - 1, 2, { ...versions[next], at, how: replaced });
+        }
+    }
+    return { now: { at: timestamp(), how }, old: versions };
+}
+
+// JSON mentésből visszatöltött előzmények: csak ellenőrzött adat kerülhet a táblázatba
+function importHistory(kind, history, user) {
+    const toDate = (value) => (toDay(value) ? `${toDay(value)} 12:00:00` : '');
+    const toHow = (how) => (EDIT_KINDS.includes(how) ? how : 'fix');
+    const versions = (Array.isArray(history?.old) ? history.old : [])
+        .filter((version) => String(version?.item?.[kind.nameField] ?? '').trim() && toDate(version.at))
+        .slice(-MAX_VERSIONS)
+        .map(({ at, how, item }, i) => ({
+            at: toDate(at),
+            how: i === 0 ? 'first' : toHow(how),
+            item: recordToVersionItem(kind, toItemRecord(kind, item, user))
+        }));
+    const now = { at: toDate(history?.now?.at) || timestamp(), how: toHow(history?.now?.how) };
+    return historyCell({ now, old: versions });
+}
+
 // A kliens a saját listáján belüli sorszámot küldi: ebből lesz a munkalap sorának sorszáma
 async function findOwnRow({ sheet, columns }, user, index) {
-    const column = columnLetter(columns.email);
-    const rows = await readSheet(sheet, `${column}:${column}`);
-    const ownRows = rows.flatMap(([email], i) => (email === user.email ? i : []));
+    const rows = await readSheet(sheet, allColumns(columns));
+    const ownRows = rows.flatMap((row, i) => (row[columns.email] === user.email ? { index: i, row } : []));
     return ownRows[toIndex(index)] ?? fail(400, 'Érvénytelen index');
 }
 
@@ -929,28 +1018,33 @@ async function addItem(kind, body, user) {
     return { message: 'Sikeres hozzáadás! (Streak frissítve)' };
 }
 
+// how: javítás (ha a kliens nem mond mást), újrakóstolás vagy egy régi változat visszaállítása
 async function editItem(kind, body, user) {
     const { sheet, columns, label } = kind;
-    const index = await findOwnRow(kind, user, body.index);
-    let { details } = body;
-    if (details === undefined) {
-        // A böngészőben maradt régi változat nem ismeri a részletes értékelést: ne vesszen el
-        const cell = `${columnLetter(columns.details)}${index + 1}`;
-        const [row] = await readSheet(sheet, `${cell}:${cell}`);
-        details = parseJson(row?.[0], {});
-    }
-    const record = toItemRecord(kind, { ...body, details }, user);
-    // Csak a szerkeszthető oszlopok (név … jegyzet, részletek) változnak, a dátum és az azonosító marad
+    const { index, row } = await findOwnRow(kind, user, body.index);
+    const before = versionItem(kind, row);
+    // A böngészőben maradt régi változat nem ismeri a részletes értékelést: ne vesszen el
+    const record = toItemRecord(kind, { ...body, details: body.details ?? before.details }, user);
+    const how = EDIT_KINDS.includes(body.how) ? body.how : 'fix';
+    const isNewVersion = how === 'taste' || !isSameItem(before, recordToVersionItem(kind, record));
+
+    // Csak a szerkeszthető oszlopok (név … jegyzet, részletek, előzmények) változnak, a dátum és az azonosító marad
     const values = toRow(columns, record).slice(columns.userName, columns.notes + 1);
+    const lastValues = [record.details];
+    if (isNewVersion) lastValues.push(historyCell(addVersion(readHistory(columns, row), before, how)));
     await writeCells(
         { sheet, index, column: columns.userName, values },
-        { sheet, index, column: columns.details, values: [record.details] }
+        { sheet, index, column: columns.details, values: lastValues }
     );
-    return { message: `${label} sikeresen módosítva!` };
+    return {
+        message: isNewVersion ? `${label} sikeresen módosítva!` : 'Nem változott semmi, ezért nem készült új változat.',
+        isNewVersion
+    };
 }
 
-async function deleteItem(kind, { index }, user) {
-    await deleteRows(kind.sheet, [await findOwnRow(kind, user, index)]);
+async function deleteItem(kind, body, user) {
+    const { index } = await findOwnRow(kind, user, body.index);
+    await deleteRows(kind.sheet, [index]);
     return { message: `${kind.label} sikeresen törölve!` };
 }
 
@@ -1025,7 +1119,10 @@ function selectNewItems(kind, items, existingRows, user) {
             continue;
         }
         known.add(key);
-        result.records.push(toItemRecord(kind, item, user, date));
+        result.records.push({
+            ...toItemRecord(kind, item, user, date),
+            history: importHistory(kind, item.history, user)
+        });
     }
     return result;
 }
@@ -1245,8 +1342,8 @@ const userActions = {
     async UPDATE_ACHIEVEMENTS({ achievements, badge }, user) {
         const [users, beerRows, drinkRows] = await readSheets(
             [SHEET.users, allColumns(USER)],
-            [SHEET.beers, allColumns(BEER)],
-            [SHEET.drinks, allColumns(DRINK)]
+            [SHEET.beers, itemColumns(BEER)],
+            [SHEET.drinks, itemColumns(DRINK)]
         );
         const index = users.findIndex((row) => row[USER.email] === user.email);
         if (index === -1) fail(404, 'Felhasználó nem található.');
@@ -1313,6 +1410,26 @@ const userActions = {
     DELETE_USER_BEER: (body, user) => deleteItem(ITEMS.beer, body, user),
     DELETE_USER_DRINK: (body, user) => deleteItem(ITEMS.drink, body, user),
 
+    // Egy tétel összes változata; az utolsó a mostani
+    async GET_ITEM_HISTORY({ kind: name, index }, user) {
+        const kind = Object.hasOwn(ITEMS, name) ? ITEMS[name] : fail(400, 'Ismeretlen kategória!');
+        const { row } = await findOwnRow(kind, user, index);
+        const { now, old } = readHistory(kind.columns, row);
+        return { versions: [...old, { ...now, item: versionItem(kind, row) }] };
+    },
+    // A JSON mentéshez: a tételek előzményei a listák sorrendjében, null, ahol nincs
+    async GET_ALL_HISTORY(body, user) {
+        const kinds = [ITEMS.beer, ITEMS.drink];
+        const sheets = await readSheets(...kinds.map(({ sheet, columns }) => [sheet, allColumns(columns)]));
+        const [beers, drinks] = kinds.map(({ columns }, i) =>
+            sheets[i]
+                .filter((row) => row[columns.email] === user.email)
+                .map((row) => readHistory(columns, row))
+                .map((history) => (history.old.length ? history : null))
+        );
+        return { beers, drinks };
+    },
+
     async IMPORT_USER_DATA({ beers, drinks }, user) {
         const kinds = [ITEMS.beer, ITEMS.drink];
         const lists = [beers, drinks].map((list) => (Array.isArray(list) ? list : []));
@@ -1320,7 +1437,7 @@ const userActions = {
         if (count === 0) fail(400, 'Nincs importálható adat!');
         if (count > MAX_IMPORT_ROWS) fail(400, `Egyszerre legfeljebb ${MAX_IMPORT_ROWS} tétel importálható!`);
 
-        const existing = await readSheets(...kinds.map(({ sheet, columns }) => [sheet, allColumns(columns)]));
+        const existing = await readSheets(...kinds.map(({ sheet, columns }) => [sheet, itemColumns(columns)]));
         const results = kinds.map((kind, i) => selectNewItems(kind, lists[i], existing[i], user));
         for (const [i, { records }] of results.entries()) {
             if (records.length > 0) await appendRecords(kinds[i].sheet, kinds[i].columns, ...records);
@@ -1343,7 +1460,7 @@ const userActions = {
         if (!Number.isInteger(glasses) || glasses < 1 || glasses > 100 || size <= 0 || size > 100) {
             fail(400, 'Érvénytelen mennyiség!');
         }
-        const ownBeers = (await readSheet(SHEET.beers, allColumns(BEER))).filter(
+        const ownBeers = (await readSheet(SHEET.beers, itemColumns(BEER))).filter(
             (row) => row[BEER.email] === user.email
         );
         const beer =
