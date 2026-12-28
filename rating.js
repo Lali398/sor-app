@@ -446,7 +446,8 @@ window.SorRating = (() => {
     const baseScore = (item, field) => toScore(field in item ? item[field] : item.details?.[field]);
 
     // kind, item: amit nézünk · other: { kind, item, name }, ha össze is hasonlítjuk
-    function sheetHtml(kind, item, name, other) {
+    // canExtend: a gyors értékelésnél ott legyen-e a Kiegészítem gomb (régi változatnál nem)
+    function sheetHtml(kind, item, name, other, { canExtend = true } = {}) {
         const type = SorTypes.typeOf(kind, item);
         const color = tint(type);
         const score = scoreOf(item);
@@ -479,7 +480,7 @@ window.SorRating = (() => {
             ${tastes.length ? `<h3>Ízprofil</h3><div>${tastes.join('')}</div>` : ''}
             ${aromas.length ? `<div class="tags">${aromas.map((aroma) => `<span>${escapeHtml(aroma)}</span>`).join('')}</div>` : ''}
             ${
-                isDetailed(item)
+                isDetailed(item) || !canExtend
                     ? ''
                     : `<div class="block"><p>Gyors értékelés, három szemponttal. Kiegészítheted a típus saját szempontjaival és ízprofillal.</p>
                        <button type="button" class="btn sm" data-extend>Kiegészítem</button></div>`
