@@ -43,6 +43,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // [kulcs, darab] párok csökkenő sorrendben
     const rankedCounts = (items, getKey) => Object.entries(countBy(items, getKey)).sort((a, b) => b[1] - a[1]);
+    const labelsOf = (entries) => entries.map(([label]) => label);
 
     // Dátum biztonságos konvertálása ("2023-10-10 12:00:00" és "2023. 10. 10." is érkezhet)
     function parseBeerDate(value) {
@@ -945,7 +946,7 @@ document.addEventListener('DOMContentLoaded', () => {
         drink: {
             label: 'Ital',
             nameField: 'drinkName',
-            categoryField: 'category',
+            categoryField: 'styleName',
             percentageField: 'drinkPercentage',
             fields: ['Name', 'Category', 'Type', 'Location', 'Percentage', 'Look', 'Smell', 'Taste', 'Notes'],
             loadAction: 'GET_USER_DRINKS',
@@ -976,6 +977,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const { value } = $(`${prefix}${field}`);
             values[apiFieldName(kind, field)] = field === 'Percentage' ? value || 0 : value;
         });
+        values.details = rateForms[prefix].readDetails();
         return values;
     }
 
@@ -987,7 +989,19 @@ document.addEventListener('DOMContentLoaded', () => {
         const collection = COLLECTIONS[kind];
         const items = await api(collection.loadAction);
         // originalIndex: a szerver ez alapján azonosítja a tételt rendezés és szűrés után is
-        collection.setItems(items.map((item, originalIndex) => ({ ...item, originalIndex })));
+        // styleName: a pontos fajta neve, ez látszik a listákban
+        collection.setItems(
+            items.map((item, originalIndex) => ({
+                ...item,
+                originalIndex,
+                styleName: SorTypes.nameOf(kind, item)
+            }))
+        );
+        // A korábban felvett saját típusok is választhatók legyenek
+        items
+            .filter(({ details }) => details?.like)
+            .forEach((item) => SorTypes.addOwnType(kind, SorTypes.nameOf(kind, item), item.details.like));
+        [kind, `edit${capitalize(kind)}`].forEach((prefix) => rateForms[prefix].refreshPicker());
         if (markNewest) newestIndex[kind] = items.length - 1;
         renderSortedCollection(kind);
         updateHeaderStats(kind);
@@ -1067,49 +1081,31 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // --- Az értékelő űrlap pohara, csúszkái és típusgombjai ---
-    const scoreAverage = (values) => (toNumber(values.look) + toNumber(values.smell) + toNumber(values.taste)) / 3;
+    // --- Értékelő űrlapok (rating.js) ---
+    const scoreAverage = (item) => SorRating.scoreOf(item).total;
 
-    // Az űrlap minden változására együtt mozog a pohár; a visszaadott függvény kívülről is frissíti
-    function initRateForm(kind, prefix) {
-        const form = $(`${prefix}Form`) || $(`add${capitalize(kind)}Form`);
-        const modal = form.closest('.modal-content');
-        const typeField = $(`${prefix}${kind === 'beer' ? 'Type' : 'Category'}`);
-        const chips = [...modal.querySelectorAll('.chip')];
-        const fillGlass = SorUi.vessel(modal.querySelector('[data-vessel]'));
-        const syncSliders = [...modal.querySelectorAll('.score-row')].map(SorUi.initScoreRow);
-        const lookOfType = (type) => (kind === 'beer' ? SorUi.beerLook(type) : SorUi.drinkLook(type || 'Koktél'));
-
-        const refresh = () => {
-            const look = lookOfType(typeField.value);
-            const [lookScore, smell, taste] = ['Look', 'Smell', 'Taste'].map((field) => $(`${prefix}${field}`).value);
-            fillGlass(scoreAverage({ look: lookScore, smell, taste }), look);
-            modal.querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
-            chips.forEach((chip) => chip.setAttribute('aria-pressed', chip.dataset.value === typeField.value));
-        };
-        chips.forEach((chip) => {
-            const color = document.createElement('i');
-            color.style.setProperty('--c', SorUi.LOOKS[lookOfType(chip.dataset.value)].color);
-            chip.prepend(color);
-            chip.addEventListener('click', () => {
-                typeField.value = chip.dataset.value;
-                chip.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
-                refresh();
-            });
+    function initRateForm(kind, prefix, openOther) {
+        return SorRating.initForm({
+            kind,
+            prefix,
+            form: $(`${prefix}Form`) || $(`add${capitalize(kind)}Form`),
+            getUsedTypes: () =>
+                labelsOf(rankedCounts(COLLECTIONS[kind].getItems(), (item) => SorTypes.nameOf(kind, item))),
+            openOther
         });
-        form.addEventListener('input', refresh);
-        form.addEventListener('change', refresh);
-
-        const sync = () => {
-            syncSliders.forEach((syncSlider) => syncSlider());
-            refresh();
-        };
-        sync();
-        return sync;
     }
-    const syncRateForm = {
-        beer: initRateForm('beer', 'beer'),
-        drink: initRateForm('drink', 'drink'),
+
+    // A keresett típus a másik űrlapon van: átvisszük oda, a már beírt névvel együtt
+    const switchAddForm = (from, to) => (typeName) => {
+        closeAddModal(from);
+        openAddModal(to);
+        $(`${to}Name`).value ||= $(`${from}Name`).value;
+        rateForms[from].reset();
+        rateForms[to].pick(typeName);
+    };
+    const rateForms = {
+        beer: initRateForm('beer', 'beer', switchAddForm('beer', 'drink')),
+        drink: initRateForm('drink', 'drink', switchAddForm('drink', 'beer')),
         editBeer: initRateForm('beer', 'editBeer'),
         editDrink: initRateForm('drink', 'editDrink')
     };
@@ -1140,18 +1136,20 @@ document.addEventListener('DOMContentLoaded', () => {
         await refreshUserData();
     }
 
+    const MISSING_TYPE = 'Válassz típust, vagy írd be a sajátod!';
+
     function initAddForm(kind) {
         const { addAction, addError } = COLLECTIONS[kind];
         const form = $(`add${capitalize(kind)}Form`);
         form.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (!requireOnline()) return;
+            if (!rateForms[kind].complete()) return showError(MISSING_TYPE);
             const restore = showBusy(form.querySelector('.auth-btn'), 'Mentés folyamatban');
             try {
                 const values = readItemForm(kind, kind);
                 await api(addAction, values);
-                form.reset();
-                syncRateForm[kind]();
+                rateForms[kind].reset();
                 celebrateNewItem(kind, values);
             } catch (error) {
                 handleApiError(error, addError);
@@ -1162,7 +1160,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Szerkesztés ---
-    function openEditModal(kind, index) {
+    // detailed: a részletes szempontok akkor is nyitva legyenek, ha még nincsenek kitöltve
+    function openEditModal(kind, index, options) {
         const { fields, getItems } = COLLECTIONS[kind];
         const item = getItems()[index];
         if (!item) return;
@@ -1172,13 +1171,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const isScore = ['Percentage', 'Look', 'Smell', 'Taste'].includes(field);
             $(`${prefix}${field}`).value = item[apiFieldName(kind, field)] || (isScore ? 0 : '');
         });
-        syncRateForm[prefix]();
+        rateForms[prefix].load(item, options);
         openModal(`${prefix}Modal`);
     }
 
     function closeEditModal(kind) {
         closeModal(`edit${capitalize(kind)}Modal`);
-        $(`edit${capitalize(kind)}Form`).reset();
+        rateForms[`edit${capitalize(kind)}`].reset();
     }
 
     function initEditForm(kind) {
@@ -1186,6 +1185,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const prefix = `edit${capitalize(kind)}`;
         $(`${prefix}Form`).addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (!rateForms[prefix].complete()) return showError(MISSING_TYPE);
             const submitBtn = e.target.querySelector('.auth-btn');
             setLoading(submitBtn, true);
             try {
@@ -1210,6 +1210,7 @@ document.addEventListener('DOMContentLoaded', () => {
     window.closeEditDrinkModal = () => closeEditModal('drink');
 
     window.openAddModal = function (type) {
+        rateForms[type].restoreMode();
         closeFabMenu();
         openModal(`add${capitalize(type)}Modal`);
     };
@@ -1221,6 +1222,7 @@ document.addEventListener('DOMContentLoaded', () => {
         drink: SorUi.vessel(document.querySelector('#viewDrinkModal [data-vessel]'))
     };
     let viewedIndex = -1;
+    const itemEntry = (kind, item) => ({ kind, item, name: item[COLLECTIONS[kind].nameField] });
 
     document.querySelectorAll('[data-view-action]').forEach((button) => {
         button.addEventListener('click', () => {
@@ -1228,6 +1230,46 @@ document.addEventListener('DOMContentLoaded', () => {
             closeModal(`view${capitalize(kind)}Modal`);
             if (viewAction === 'edit') openEditModal(kind, viewedIndex);
             else window[`deleteUser${capitalize(kind)}`](viewedIndex);
+        });
+    });
+
+    // Bármelyik másik értékeléssel összevethető, a legjobbak elöl
+    function fillCompareSelect(kind, item) {
+        const select = $(`view${capitalize(kind)}Compare`);
+        const groups = [
+            ['beer', 'Sörök'],
+            ['drink', 'Italok']
+        ].map(([other, label]) => {
+            const options = [...COLLECTIONS[other].getItems()]
+                .filter((candidate) => candidate !== item)
+                .sort((a, b) => scoreAverage(b) - scoreAverage(a))
+                .map((candidate) => {
+                    const { name } = itemEntry(other, candidate);
+                    const text = `${name}, ${formatNumber(scoreAverage(candidate), 1)}`;
+                    return `<option value="${other}:${candidate.originalIndex}">${escapeHtml(text)}</option>`;
+                });
+            return options.length ? `<optgroup label="${label}">${options.join('')}</optgroup>` : '';
+        });
+        select.innerHTML = `<option value="">Nincs kiválasztva</option>${groups.join('')}`;
+        select.closest('.input-group').hidden = !groups.some(Boolean);
+    }
+
+    function renderScores(kind, item) {
+        const [otherKind, otherIndex] = $(`view${capitalize(kind)}Compare`).value.split(':');
+        const other = otherKind && itemEntry(otherKind, COLLECTIONS[otherKind].getItems()[otherIndex]);
+        const { name } = itemEntry(kind, item);
+        $(`view${capitalize(kind)}Scores`).innerHTML = SorRating.sheetHtml(kind, item, name, other || null);
+    }
+
+    ['beer', 'drink'].forEach((kind) => {
+        const Kind = capitalize(kind);
+        $(`view${Kind}Compare`).addEventListener('change', () => {
+            renderScores(kind, COLLECTIONS[kind].getItems()[viewedIndex]);
+        });
+        $(`view${Kind}Scores`).addEventListener('click', ({ target }) => {
+            if (!target.closest('[data-extend]')) return;
+            closeModal(`view${Kind}Modal`);
+            openEditModal(kind, viewedIndex, { detailed: true });
         });
     });
 
@@ -1243,24 +1285,18 @@ document.addEventListener('DOMContentLoaded', () => {
             Location: item.location || '-',
             Percentage: item[percentageField] ? `${formatNumber(item[percentageField])}%` : '-',
             Date: formatDate(item.date, '-'),
-            Look: formatNumber(item.look || 0),
-            Smell: formatNumber(item.smell || 0),
-            Taste: formatNumber(item.taste || 0),
             Total: formatNumber(item.totalScore || 0),
             Avg: formatNumber(item.avg, 2)
         };
-        if (kind === 'drink') texts.Category = item.category || 'N/A';
+        if (kind === 'drink') texts.Category = item.styleName || 'N/A';
         Object.entries(texts).forEach(([field, text]) => ($(`${prefix}${field}`).textContent = text));
 
         viewedIndex = index;
         const look = SorUi.lookOf(item);
         viewGlass[kind](toNumber(item.avg), look);
         $(`${prefix}Modal`).querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
-        ['Look', 'Smell', 'Taste'].forEach((field) => {
-            const bar = $(`${prefix}${field}Bar`);
-            bar.style.setProperty('--w', `${toNumber(item[field.toLowerCase()]) * 10}%`);
-            bar.style.setProperty('--c', SorUi.tintOf(look));
-        });
+        fillCompareSelect(kind, item);
+        renderScores(kind, item);
 
         const notes = String(item.notes || '').trim();
         $(`${prefix}Notes`).innerHTML = escapeHtml(notes).replace(/\n/g, '<br>');
@@ -1332,7 +1368,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function rowHtml(kind, item) {
         const { nameField, percentageField } = COLLECTIONS[kind];
-        const drinkCells = `<td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.type)}</td>`;
+        const drinkCells = `<td>${escapeHtml(item.styleName)}</td><td>${escapeHtml(item.type)}</td>`;
         return `
             <tr class="${item.originalIndex === newestIndex[kind] ? 'new' : ''}">
                 <td class="cell-nowrap">${formatDate(item.date, 'N/A')}</td>
@@ -1469,7 +1505,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function findMatches(kind, term) {
         const { nameField, categoryField, getItems } = COLLECTIONS[kind];
         if (!term) return getItems();
-        return getItems().filter((item) => matchesTerm(item, [nameField, categoryField, 'location', 'notes'], term));
+        return getItems().filter((item) =>
+            matchesTerm(item, [nameField, categoryField, 'category', 'location', 'notes'], term)
+        );
     }
 
     function highlightSearchTerm(text, searchTerm) {
@@ -1576,7 +1614,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return others > 0 ? [...top, ['Egyéb', others]] : top;
     }
 
-    const labelsOf = (entries) => entries.map(([label]) => label);
     const valuesOf = (entries) => entries.map(([, value]) => value);
     const sortedEntries = (counts) => Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : 1));
 
@@ -1647,6 +1684,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return [...currentUserBeers, ...currentUserDrinks];
     }
 
+    const kindOf = (item) => (item.beerName != null ? 'beer' : 'drink');
+
     const maxBy = (items, getValue) =>
         items.reduce((best, item) => (best === null || getValue(item) > getValue(best) ? item : best), null);
 
@@ -1689,16 +1728,47 @@ document.addEventListener('DOMContentLoaded', () => {
         setText('statBestTaste', `${itemName(bestTaste)} (${formatNumber(bestTaste.taste)})`);
 
         renderMyStatsCharts(items, average, averageAbv);
+        renderTasteProfile(items);
     }
+
+    // A részletes értékelésekből: kedvelt ízek és jegyek, toplista típusonként
+    function renderTasteProfile(items) {
+        const entries = items.map((item) => itemEntry(kindOf(item), item));
+        const { average, tastes, aromas } = SorRating.tasteInsights(entries);
+        const hint = 'Értékelj legalább két italt részletes módban, ízprofillal, és itt megjelenik.';
+        $('statTastesInfo').textContent = tastes.length
+            ? `Eltérés a ${formatNumber(average, 2)} pontos átlagodtól, ha az adott íz erősen érződik.`
+            : hint;
+        $('statTastes').innerHTML = tastes.map(SorRating.tasteBarHtml).join('');
+        $('statAromas').innerHTML = aromas
+            .map(([name, count]) => `<span>${escapeHtml(name)}${count > 1 ? ` <b>${count}×</b>` : ''}</span>`)
+            .join('');
+        $('statAromasInfo').textContent = aromas.length ? '' : 'A legalább 8 pontos italaid ízjegyei kerülnek ide.';
+
+        const select = $('statTopSelect');
+        const groups = labelsOf(rankedCounts(items, statGroupOf));
+        const selected = groups.includes(select.value) ? select.value : groups[0];
+        select.innerHTML = groups.map((name) => `<option>${escapeHtml(name)}</option>`).join('');
+        select.value = selected;
+        $('statTopList').innerHTML = SorRating.topListHtml(
+            entries.filter(({ item }) => statGroupOf(item) === selected)
+        );
+    }
+    $('statTopSelect').addEventListener('change', () =>
+        renderTasteProfile(getScopedItems($('statsScopeFilter').value))
+    );
 
     // Egy vízszintes sáv: felirat, kitöltés (0–1), érték
     const barRow = ({ label, fill, value, color = '#ffb81c' }, i) => `
         <div class="hb"><span title="${escapeHtml(label)}">${escapeHtml(label)}</span>
             <div class="tube"><i style="--w: ${fill * 100}%; --c: ${color}; --i: ${i}"></i></div><b>${value}</b></div>`;
 
+    // Ennyi típusnál csoportonként van értelme összesíteni (pl. „IPA és pale ale”)
+    const statGroupOf = (item) => SorTypes.groupOf(kindOf(item), item);
+
     // Kiemelt mondat a kedvenc típusról, átlagpont típusonként, és a három érzék pohara
     function renderStatHighlights(items) {
-        const typeOf = (item) => item.category || item.type || 'Egyéb';
+        const typeOf = statGroupOf;
         const types = rankedCounts(items, typeOf).map(([name, count]) => {
             const ofType = items.filter((item) => typeOf(item) === name);
             return { name, count, average: averageOf(ofType), look: SorUi.lookOf(ofType[0]) };
@@ -1738,10 +1808,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ];
 
     function renderMyStatsCharts(items, average, averageAbv) {
-        const categories = topWithOthers(
-            rankedCounts(items, (item) => item.category || item.type || 'Egyéb'),
-            6
-        );
+        const categories = topWithOthers(rankedCounts(items, statGroupOf), 6);
         drawChart('statCategoryChart', {
             type: 'doughnut',
             labels: labelsOf(categories),
@@ -2231,10 +2298,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Sörnél a "type" a stílus (pl. IPA), italnál a "category" (a "type" ott csak alkoholos / nem alkoholos)
+    // Sörnél a "type" a stílus (pl. IPA), italnál a pontos fajta (a "type" ott csak alkoholos / nem alkoholos)
     function recapItemStyle(item) {
         const isDrink = !item.beerName && (item.drinkName != null || item.category != null);
-        const style = isDrink ? item.category || item.type : item.type || item.category;
+        const style = isDrink ? item.styleName || item.category || item.type : item.type || item.category;
         return String(style || '').trim() || 'Egyéb';
     }
 
@@ -3146,7 +3213,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 .map((item) =>
                     topItemHtml({
                         name: item.name,
-                        look: lookOfType(item.type),
+                        look: lookOfType(item.like || item.type),
                         score: item.avg,
                         details: item.type,
                         value: formatNumber(item.avg, 1)
@@ -3426,7 +3493,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // EREDMÉNYEK (ACHIEVEMENTEK) ÉS RANGOK
     // ============================================================
 
-    const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'];
+    const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr', 'Tequila', 'Brandy'];
     const countTypes = (pattern) => (beers) => beers.filter((beer) => pattern.test(beer.type || '')).length;
     const countCategories =
         (...categories) =>
@@ -3570,7 +3637,7 @@ document.addEventListener('DOMContentLoaded', () => {
             title: 'Klasszikus',
             desc: '5 lager vagy pilsner',
             target: 5,
-            progress: countTypes(/lager|pils/i)
+            progress: countTypes(/lager|pils|helles|kölsch/i)
         },
         {
             id: 'type_stout',
@@ -3594,7 +3661,7 @@ document.addEventListener('DOMContentLoaded', () => {
             title: 'Búzamező',
             desc: '3 búzasör',
             target: 3,
-            progress: countTypes(/búza|wheat|weiss/i)
+            progress: countTypes(/búza|wheat|weiss|weizen|witbier/i)
         },
         {
             id: 'cat_wine',
@@ -3639,7 +3706,7 @@ document.addEventListener('DOMContentLoaded', () => {
             title: 'Józan élet',
             desc: '3 alkoholmentes tétel',
             target: 3,
-            progress: countAll((item) => item.type === 'Nem alkoholos')
+            progress: countAll((item) => /nem alkoholos|alkoholmentes/i.test(item.type))
         }
     ];
 
@@ -3771,22 +3838,22 @@ document.addEventListener('DOMContentLoaded', () => {
     // ============================================================
 
     const REC_CATEGORIES = {
-        Sör: ['IPA', 'Lager', 'Pilsner', 'Stout', 'Porter', 'Búza', 'Gyümölcsös', 'Ale', 'Egyéb'],
-        Ital: [
-            'Energia ital',
-            'Bor',
-            'Pezsgő',
-            'Vermut',
-            'Pálinka',
-            'Whisky',
-            'Vodka',
-            'Rum',
-            'Gin',
-            'Likőr',
-            'Koktél',
-            'Üdítő',
+        Sör: [
+            'IPA',
+            'Pale ale',
+            'Lager',
+            'Pilsner',
+            'Stout',
+            'Porter',
+            'Búza',
+            'Sour',
+            'Gyümölcsös',
+            'Ale',
+            'Belga',
+            'Alkoholmentes',
             'Egyéb'
-        ]
+        ],
+        Ital: SorTypes.categories()
     };
     const recCategoryOptions = (type) =>
         (REC_CATEGORIES[type] || []).map((category) => `<option value="${category}">${category}</option>`).join('');
@@ -4539,6 +4606,27 @@ document.addEventListener('DOMContentLoaded', () => {
     const UNRECOGNIZED_EXCEL =
         "Nem találtam felismerhető adatot az Excelben. Használj 'Sör neve' vagy 'Ital neve' oszlopokat.";
 
+    // A részletes értékelés olvasható szövegként kerül az Excelbe („Pörköltség: 9; Krémesség: 8”), így vissza is tölthető
+    const scoresToText = (scores) =>
+        Object.entries(scores || {})
+            .map(([name, score]) => `${name}: ${score}`)
+            .join('; ');
+    const textToScores = (text) =>
+        Object.fromEntries(
+            [...String(text ?? '').matchAll(/([^:;]+):\s*([\d.,]+)/g)].map(([, name, score]) => [
+                name.trim(),
+                toNumber(score)
+            ])
+        );
+    const DETAIL_COLUMNS = [
+        ['Korty', ({ details }) => details?.mouthfeel ?? ''],
+        ['Összhatás', ({ details }) => details?.overall ?? ''],
+        ['Saját szempontok', ({ details }) => scoresToText(details?.aspects)],
+        ['Ízprofil', ({ details }) => scoresToText(details?.profile)],
+        ['Ízjegyek', ({ details }) => (details?.aromas || []).join(', ')],
+        ['Hasonló típus', ({ details }) => details?.like || '']
+    ];
+
     // Excel export: munkalap → [fejléc, érték] oszlopok
     const scoreColumns = (percentageField) => [
         ['Külalak', (item) => item.look || 0],
@@ -4547,7 +4635,8 @@ document.addEventListener('DOMContentLoaded', () => {
         ['Alkohol %', (item) => item[percentageField] || 0],
         ['Összpontszám', (item) => item.totalScore || 0],
         ['Átlag', (item) => item.avg || 0],
-        ['Jegyzet', (item) => item.notes || '']
+        ['Jegyzet', (item) => item.notes || ''],
+        ...DETAIL_COLUMNS
     ];
     const EXPORT_COLUMNS = {
         beer: [
@@ -4561,6 +4650,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ['Dátum', (drink) => formatDate(drink.date, '')],
             ['Ital neve', (drink) => drink.drinkName || ''],
             ['Kategória', (drink) => drink.category || ''],
+            ['Fajta', (drink) => drink.styleName || ''],
             ['Típus', (drink) => drink.type || ''],
             ['Hely', (drink) => drink.location || ''],
             ...scoreColumns('drinkPercentage')
@@ -4660,13 +4750,24 @@ document.addEventListener('DOMContentLoaded', () => {
         const cells = Object.fromEntries(
             Object.entries(row).map(([header, value]) => [header.toLowerCase().trim(), value])
         );
-        return Object.fromEntries(
+        const item = Object.fromEntries(
             Object.entries(IMPORT_COLUMNS[kind]).map(([field, headers]) => {
                 const header = headers.find((name) => cells[name.toLowerCase()] !== undefined);
                 const value = header ? cells[header.toLowerCase()] : '';
                 return [field, value || (NUMERIC_IMPORT_FIELDS.includes(field) ? 0 : value)];
             })
         );
+        const style = kind === 'drink' && cells.fajta !== item.category ? cells.fajta : '';
+        item.details = {
+            style,
+            like: cells['hasonló típus'],
+            mouthfeel: cells.korty,
+            overall: cells['összhatás'],
+            aspects: textToScores(cells['saját szempontok']),
+            profile: textToScores(cells['ízprofil']),
+            aromas: String(cells['ízjegyek'] ?? '').split(',')
+        };
+        return item;
     }
 
     async function readExcelFile(file) {
