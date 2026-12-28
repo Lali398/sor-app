@@ -1,4 +1,4 @@
-const CACHE_NAME        = 'beer-app-v33';
+const CACHE_NAME        = 'beer-app-v34';
 const API_CACHE_NAME    = 'beer-api-cache-v3';
 const SYNC_QUEUE_DB     = 'beer-sync-queue';
 const SYNC_TAG          = 'beer-sync-offline';
@@ -7,15 +7,19 @@ const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/styles.css',
-  '/landing.css',
-  '/theme.css',
   '/recap.css',
   '/beerpong.css',
+  '/fonts/fonts.css',
+  '/fonts/figtree-ext.woff2',
+  '/fonts/figtree.woff2',
+  '/fonts/gabarito-ext.woff2',
+  '/fonts/gabarito.woff2',
+  '/ui.js',
   '/js.js',
-  '/fx.js',
   '/landing.js',
   '/offline.js',
   '/beerpong.js',
+  '/easter_egg.js',
   '/logo.png',
   '/manifest.json',
   '/icon-192.png',
@@ -31,7 +35,8 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
       console.log('[SW] Statikus fájlok cache-elése...');
-      return cache.addAll(STATIC_ASSETS);
+      // Egy hiányzó fájl miatt ne maradjon el az egész telepítés
+      return Promise.allSettled(STATIC_ASSETS.map((asset) => cache.add(asset)));
     })
   );
 });
