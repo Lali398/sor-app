@@ -115,6 +115,14 @@ window.PongCore = (() => {
     // Ha most esne be egy találat, ennyi mellé volt előtte
     const missesSince = (elapsed, pace) => clamp(Math.round(elapsed / pace) - 1, 0, MAX_GUESS - 1);
 
+    // Visszaszámlálás a következő feltételezett melléig: hány mp van hátra, és mennyire van tele a pohár (0–1).
+    // Találat után fél dobásnyi idő alatt megtelik (előkerül a labda, valaki iszik), aztán ürül.
+    function countdown(elapsed, pace) {
+        const left = Math.max(0, (missesSince(elapsed, pace) + 1.5) * pace - elapsed);
+        const isFilling = left > pace;
+        return { left: Math.min(pace, left), level: isFilling ? 3 - (2 * left) / pace : left / pace, isFilling };
+    }
+
     // Kézzel megadott dobásidőnél az idő dönt: az órához legközelebbi szám, ami a sorrendbe belefér
     const nearestMisses = (options, elapsed, pace) =>
         options.reduce(
@@ -517,6 +525,7 @@ window.PongCore = (() => {
         nextThrower,
         missOptions,
         missesSince,
+        countdown,
         nearestMisses,
         likelyMisses,
         paceOf,
