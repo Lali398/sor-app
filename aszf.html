@@ -4,64 +4,75 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ÁSZF - Sör És Ital alkalmazás</title>
+    <link rel="stylesheet" href="fonts/fonts.css">
     <style>
-        body { 
-            font-family: 'Poppins', sans-serif; 
-            line-height: 1.6; 
-            max-width: 800px; 
-            margin: 40px auto; 
-            padding: 20px; 
-            background-color: #121212; /* Sötét háttér */
-            color: #e0e0e0; /* Világos szöveg */
+        :root {
+            color-scheme: dark;
+            --bg: #24110a;
+            --box: #341a0f;
+            --line: #5a341f;
+            --text: #ffefd2;
+            --accent: #ffbf1f;
         }
-        h1, h2, h3 { 
-            color: #b39ddb; /* Pasztell lila címsorok */
+        :root[data-mode='light'] {
+            color-scheme: light;
+            --bg: #fff;
+            --box: #fff3d3;
+            --line: #ecd9ac;
+            --text: #26120a;
+            --accent: #2a3bff;
         }
-        h1 { 
-            border-bottom: 2px solid #7e57c2; 
-            padding-bottom: 10px; 
+        body {
+            margin: 0;
+            padding: max(4vw, 20px);
+            background: var(--bg);
+            color: var(--text);
+            font: 17px/1.65 Figtree, system-ui, sans-serif;
         }
-        .container { 
-            background-color: #1e1e24; /* Konténer háttere */
-            padding: 30px; 
-            border-radius: 15px; 
-            box-shadow: 0 4px 15px rgba(0,0,0,0.5); 
-            border: 1px solid #333;
+        .container {
+            max-width: 720px;
+            margin: 0 auto;
         }
-        strong { 
-            color: #ffffff; 
+        h1,
+        h2,
+        h3 {
+            font-family: Gabarito, 'Trebuchet MS', sans-serif;
+            line-height: 1.15;
+            text-wrap: balance;
         }
-        ul { 
-            margin-bottom: 20px; 
+        h1 {
+            font-size: clamp(34px, 6vw, 52px);
+            letter-spacing: -0.02em;
         }
-        li { 
-            margin-bottom: 8px; 
+        h2 {
+            margin-top: 2em;
+            font-size: 28px;
         }
-        p { 
-            margin-bottom: 15px; 
+        h3 {
+            font-size: 20px;
         }
-        /* Figyelmeztetés doboz sötét módban */
-        .warning { 
-            color: #ff8a80; 
-            font-weight: bold; 
-            background: rgba(217, 83, 79, 0.15); 
-            padding: 10px; 
-            border-left: 4px solid #ef5350; 
-            border-radius: 4px;
+        li {
+            margin-bottom: 8px;
         }
-        /* Infó doboz sötét módban */
-        .info-box { 
-            background: rgba(52, 152, 219, 0.15); 
-            padding: 15px; 
-            border-radius: 5px; 
-            border-left: 4px solid #42a5f5; 
-            margin-bottom: 20px; 
-            color: #90caf9;
+        a {
+            color: var(--accent);
         }
-        em {
-            color: #bdbdbd;
+        .warning,
+        .info-box {
+            padding: 16px 20px;
+            border-radius: 20px;
+            background: var(--box);
+        }
+        .warning {
+            background: #cf2342;
+            color: #fff;
+            font-weight: 700;
         }
     </style>
+    <script>
+        // Ugyanaz a megjelenés, mint az appban (alapból sötét)
+        if (localStorage.getItem('sorapp-mode') === 'light') document.documentElement.dataset.mode = 'light';
+    </script>
 </head>
 <body>
     <div class="container">
@@ -111,7 +122,7 @@
         <ul>
             <li>A toplista és a publikus profilok kizárólag bejelentkezett felhasználók számára érhetők el.</li>
             <li>A megjelenés <strong>alapértelmezetten kikapcsolt</strong> (opt-in): a Felhasználó kizárólag saját döntése alapján, a <strong>"Fiókom"</strong> menüpontban kapcsolhatja be, és ugyanott bármikor ki is kapcsolhatja. Kikapcsolt állapotban a Felhasználó nem szerepel a toplistán, és a profilja nem tekinthető meg.</li>
-            <li>A publikus profilon az e-mail cím és egyéb érzékeny adatok <strong>soha nem jelennek meg</strong> — a megjelenő adatok körét az <a href="adatvedelem.html" style="color: #90caf9;">Adatvédelmi Tájékoztató</a> 2.3. pontja részletezi.</li>
+            <li>A publikus profilon az e-mail cím és egyéb érzékeny adatok <strong>soha nem jelennek meg</strong> — a megjelenő adatok körét az <a href="adatvedelem.html">Adatvédelmi Tájékoztató</a> 2.3. pontja részletezi.</li>
             <li>A helyezések manipulálása (pl. valótlan értékelések tömeges feltöltése) a 7. pont szerinti szankciókat vonhatja maga után.</li>
         </ul>
 
@@ -176,7 +187,7 @@
             <strong>E-mail:</strong> sorappsegito@gmail.com<br>
             <strong>Egyéb elérhetőség:</strong> az alkalmazás "Segítség kérése" menüpontja
         </p>
-        <p>Az adatkezelés részleteit – beleértve a Sörpong Aréna adatait is – az <a href="adatvedelem.html" style="color: #90caf9;">Adatvédelmi Tájékoztató</a> tartalmazza.</p>
+        <p>Az adatkezelés részleteit – beleértve a Sörpong Aréna adatait is – az <a href="adatvedelem.html">Adatvédelmi Tájékoztató</a> tartalmazza.</p>
     </div>
 </body>
 </html>
