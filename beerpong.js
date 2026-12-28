@@ -1,5 +1,5 @@
 /* ======================================================
-   🏓🍺 SÖRPONG ARÉNA MODUL
+   SÖRPONG ARÉNA MODUL
    ------------------------------------------------------
    - Csapatsorsolás animációval
    - Élő meccs pohár-piramissal, dobás animációkkal
@@ -136,16 +136,18 @@ const BP = {
 
 function bpToast(message, type = 'info') {
     const n = document.createElement('div');
-    n.className = 'bp-toast';
+    n.className = `bp-toast ${type}`;
     n.textContent = message;
-    n.style.backgroundColor = type === 'error' ? '#e74c3c' : (type === 'success' ? '#27ae60' : '#3498db');
-    document.body.appendChild(n);
+    // Teljes képernyőn csak a kinagyított elem látszik, ezért oda kerül az értesítés is
+    (document.fullscreenElement || document.body).appendChild(n);
     requestAnimationFrame(() => n.classList.add('show'));
     setTimeout(() => {
         n.classList.remove('show');
-        setTimeout(() => n.remove(), 400);
+        setTimeout(() => n.remove(), 500);
     }, 3500);
 }
+
+const icon = (name) => SorUi.icon(name);
 
 // ---------- API + OFFLINE CACHE ----------
 
@@ -225,7 +227,7 @@ async function loadData() {
             BP.games = cached.games || [];
             BP.tournaments = cached.tournaments || [];
             sortGames();
-            bpToast('Offline mód: mentett sörpong adatok betöltve. 📦', 'info');
+            bpToast('Offline mód: mentett sörpong adatok betöltve.', 'info');
         } else {
             BP.loadError = err.message;
         }
@@ -241,21 +243,21 @@ function sortGames() {
 function persistRoster() {
     writeCache();
     bpApi({ action: 'BEERPONG_SAVE', type: 'roster', id: 'roster', data: BP.roster })
-        .then(r => { if (r.queued) bpToast('Offline: a játékoslista szinkronizálása sorban áll. 📡'); })
+        .then(r => { if (r.queued) bpToast('Offline: a játékoslista szinkronizálása sorban áll.'); })
         .catch(err => bpToast('Játékoslista mentési hiba: ' + err.message, 'error'));
 }
 
 function persistGame(game) {
     writeCache();
     bpApi({ action: 'BEERPONG_SAVE', type: 'game', id: game.id, data: game })
-        .then(r => { if (r.queued) bpToast('Offline: a meccs mentése sorban áll. 📡'); })
+        .then(r => { if (r.queued) bpToast('Offline: a meccs mentése sorban áll.'); })
         .catch(err => bpToast('Meccs mentési hiba: ' + err.message, 'error'));
 }
 
 function persistTournament(t) {
     writeCache();
     bpApi({ action: 'BEERPONG_SAVE', type: 'tournament', id: t.id, data: t })
-        .then(r => { if (r.queued) bpToast('Offline: a bajnokság mentése sorban áll. 📡'); })
+        .then(r => { if (r.queued) bpToast('Offline: a bajnokság mentése sorban áll.'); })
         .catch(err => bpToast('Bajnokság mentési hiba: ' + err.message, 'error'));
 }
 
@@ -392,7 +394,7 @@ function initBeerPong() {
     if (!root) return;
 
     if (!email) {
-        root.innerHTML = '<div class="bp-empty card"><p>A Sörpong Arénához be kell jelentkezned. 🔐</p></div>';
+        root.innerHTML = '<div class="bp-empty card"><p>A Sörpong Arénához be kell jelentkezned.</p></div>';
         BP.inited = false;
         return;
     }
@@ -423,12 +425,12 @@ window.initBeerPongTab = initBeerPong;
 // ---------- SHELL + AL-NAVIGÁCIÓ ----------
 
 const SUBNAV = [
-    { id: 'home', icon: '🏠', label: 'Kezdőlap' },
-    { id: 'setup', icon: '🎯', label: 'Új meccs' },
-    { id: 'tournament', icon: '🏆', label: 'Bajnokság' },
-    { id: 'players', icon: '👥', label: 'Játékosok' },
-    { id: 'history', icon: '📜', label: 'Előzmények' },
-    { id: 'leaderboard', icon: '🥇', label: 'Toplista' }
+    { id: 'home', icon: 'cup', label: 'Kezdőlap' },
+    { id: 'setup', icon: 'play', label: 'Új meccs' },
+    { id: 'tournament', icon: 'podium', label: 'Bajnokság' },
+    { id: 'players', icon: 'users', label: 'Játékosok' },
+    { id: 'history', icon: 'doc', label: 'Előzmények' },
+    { id: 'leaderboard', icon: 'chart', label: 'Toplista' }
 ];
 
 function renderShell() {
@@ -439,13 +441,12 @@ function renderShell() {
             <div class="bp-hero">
                 <div class="bp-bubbles">${'<span class="bp-bubble"></span>'.repeat(12)}</div>
                 <div class="bp-hero-inner">
-                    <div class="bp-hero-ball">🏓</div>
                     <div>
                         <h2 class="bp-hero-title">Sörpong Aréna</h2>
-                        <p class="bp-hero-sub">Sorsolt csapatok · élő meccsek · bajnokságok · toplisták</p>
+                        <p class="bp-hero-sub">Sorsolt csapatok, élő meccsek, bajnokságok, toplista</p>
                     </div>
-                    <div class="bp-hero-cup">🍺</div>
-                    <button class="bp-help-btn" data-bp="help" title="Útmutató">❓</button>
+                    <div class="bp-hero-cup">${SorUi.glass(9.6, 'Lager')}</div>
+                    <button class="bp-help-btn" data-bp="help" title="Útmutató" aria-label="Útmutató">${icon('help')}</button>
                 </div>
             </div>
             <nav class="bp-subnav" id="bp-subnav"></nav>
@@ -467,7 +468,7 @@ function renderSubnav() {
         : '';
     nav.innerHTML = SUBNAV.map(s =>
         `<button class="bp-pill ${BP.view === s.id ? 'active' : ''}" data-bp="nav" data-view="${s.id}">
-            <span>${s.icon}</span><span class="bp-pill-label">${s.label}</span>
+            ${icon(s.icon)}<span class="bp-pill-label">${s.label}</span>
         </button>`
     ).join('') + liveBtn;
 }
@@ -492,7 +493,7 @@ function renderView() {
     if (BP.loading) {
         el.innerHTML = `
             <div class="bp-loading">
-                <div class="bp-loading-cups"><span>🍺</span><span>🍺</span><span>🍺</span></div>
+                <div class="bp-loading-cups">${'<span></span>'.repeat(3)}</div>
                 <p>Sörpong adatok betöltése...</p>
             </div>`;
         return;
@@ -500,9 +501,9 @@ function renderView() {
     if (BP.loadError) {
         el.innerHTML = `
             <div class="bp-empty card">
-                <p>⚠️ ${esc(BP.loadError)}</p>
+                <p>${esc(BP.loadError)}</p>
                 ${BP.missingSheet ? '<p class="bp-muted">Tipp: nyisd meg a Google Táblázatot, és hozz létre egy új, üres munkalapot <b>Sörpong</b> néven, majd próbáld újra.</p>' : ''}
-                <button class="bp-btn bp-btn-primary" data-bp="reload">🔄 Újrapróbálás</button>
+                <button class="bp-btn bp-btn-primary" data-bp="reload">Újrapróbálás</button>
             </div>`;
         return;
     }
@@ -534,31 +535,31 @@ function renderHome(el) {
     el.innerHTML = `
         ${draft ? `
         <div class="bp-resume-banner">
-            <div>⏸️ <b>Félbehagyott meccs:</b> ${esc(draft.teams[0].name)} vs ${esc(draft.teams[1].name)}</div>
+            <div><b>Félbehagyott meccs:</b> ${esc(draft.teams[0].name)} vs ${esc(draft.teams[1].name)}</div>
             <div class="bp-resume-actions">
-                <button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="resume-draft">▶️ Folytatás</button>
-                <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="discard-draft">🗑️ Elvetés</button>
+                <button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="resume-draft">Folytatás</button>
+                <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="discard-draft">Elvetés</button>
             </div>
         </div>` : ''}
 
         <div class="bp-stat-grid">
             <div class="bp-stat-card bp-anim-in" style="--d:0">
-                <div class="bp-stat-icon">🎮</div>
+                <div class="bp-stat-icon">${icon('cup')}</div>
                 <div class="bp-stat-value">${finished.length}</div>
                 <div class="bp-stat-label">Lejátszott meccs</div>
             </div>
             <div class="bp-stat-card bp-anim-in" style="--d:1">
-                <div class="bp-stat-icon">🏀</div>
+                <div class="bp-stat-icon">${icon('play')}</div>
                 <div class="bp-stat-value">${totalThrows}</div>
                 <div class="bp-stat-label">Összes dobás</div>
             </div>
             <div class="bp-stat-card bp-anim-in" style="--d:2">
-                <div class="bp-stat-icon">🎯</div>
+                <div class="bp-stat-icon">${icon('check')}</div>
                 <div class="bp-stat-value">${pct(totalHits, totalThrows)}%</div>
                 <div class="bp-stat-label">Találati arány</div>
             </div>
             <div class="bp-stat-card bp-anim-in" style="--d:3">
-                <div class="bp-stat-icon">👑</div>
+                <div class="bp-stat-icon">${icon('podium')}</div>
                 <div class="bp-stat-value bp-stat-value-sm">${best ? esc(best.name) : '–'}</div>
                 <div class="bp-stat-label">Legtöbb győzelem${best ? ` (${best.wins})` : ''}</div>
             </div>
@@ -566,12 +567,12 @@ function renderHome(el) {
 
         <div class="bp-cta-grid">
             <button class="bp-cta bp-cta-match" data-bp="nav" data-view="setup">
-                <span class="bp-cta-icon">🎯</span>
+                <span class="bp-cta-icon">${icon('play')}</span>
                 <span class="bp-cta-title">Új meccs</span>
                 <span class="bp-cta-sub">Gyors játék sorsolt csapatokkal</span>
             </button>
             <button class="bp-cta bp-cta-tour" data-bp="nav" data-view="tournament">
-                <span class="bp-cta-icon">🏆</span>
+                <span class="bp-cta-icon">${icon('podium')}</span>
                 <span class="bp-cta-title">Bajnokság</span>
                 <span class="bp-cta-sub">Kieséses vagy körmérkőzés</span>
             </button>
@@ -579,13 +580,13 @@ function renderHome(el) {
 
         ${activeTours.length ? `
         <div class="bp-section">
-            <h3 class="bp-section-title">🔥 Folyamatban lévő bajnokságok</h3>
+            <h3 class="bp-section-title">Folyamatban lévő bajnokságok</h3>
             <div class="bp-tour-mini-list">
                 ${activeTours.map(t => {
                     const done = t.matches.filter(m => m.winner != null).length;
                     const total = t.matches.length;
                     return `<button class="bp-tour-mini" data-bp="open-tour" data-id="${t.id}">
-                        <span class="bp-tour-mini-name">${t.format === 'kieses' ? '🪜' : '🔁'} ${esc(t.name)}</span>
+                        <span class="bp-tour-mini-name">${esc(t.name)}</span>
                         <span class="bp-progress"><span class="bp-progress-fill" style="width:${pct(done, total)}%"></span></span>
                         <span class="bp-muted">${done}/${total} meccs</span>
                     </button>`;
@@ -595,7 +596,7 @@ function renderHome(el) {
 
         ${finished.length ? `
         <div class="bp-section">
-            <h3 class="bp-section-title">🕓 Legutóbbi meccsek</h3>
+            <h3 class="bp-section-title">Legutóbbi meccsek</h3>
             <div class="bp-recent-list">
                 ${finished.slice(0, 3).map(g => {
                     const ts = gameTeamStats(g);
@@ -611,7 +612,7 @@ function renderHome(el) {
             </div>
         </div>` : `
         <div class="bp-empty card">
-            <p>Még nincs lejátszott meccs. Adj hozzá játékosokat, aztán irány az aréna! 🍻</p>
+            <p>Még nincs lejátszott meccs. Adj hozzá játékosokat, aztán irány az aréna!</p>
         </div>`}
     `;
 }
@@ -622,14 +623,14 @@ function renderPlayers(el) {
     const players = BP.roster.players || [];
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">👥 Játékosok kezelése</h3>
+            <h3 class="bp-section-title">Játékosok kezelése</h3>
             <div class="bp-add-player">
                 <input type="text" id="bp-new-player" class="bp-input" maxlength="24"
                        placeholder="Játékos neve..." autocomplete="off">
-                <button class="bp-btn bp-btn-primary" data-bp="add-player">➕ Hozzáadás</button>
+                <button class="bp-btn bp-btn-primary" data-bp="add-player">Hozzáadás</button>
             </div>
             ${players.length === 0
-                ? '<div class="bp-empty card"><p>Még nincs játékos. Add hozzá a haverokat, hogy a gép csapatokat sorsolhasson! 🎲</p></div>'
+                ? '<div class="bp-empty card"><p>Még nincs játékos. Add hozzá a haverokat, hogy a gép csapatokat sorsolhasson!</p></div>'
                 : `<div class="bp-player-grid">
                     ${players.map((p, i) => {
                         const qs = playerQuickStats(p.name);
@@ -637,9 +638,9 @@ function renderPlayers(el) {
                             <button class="bp-player-avatar" data-bp="reroll-emoji" data-id="${p.id}" title="Kattints új emojiért!">${p.emoji}</button>
                             <div class="bp-player-name">${esc(p.name)}</div>
                             <div class="bp-player-mini">
-                                🎮 ${qs.games} · 🏆 ${qs.wins} · 🎯 ${qs.hitPct}%
+                                ${qs.games} meccs, ${qs.wins} győzelem, ${qs.hitPct}%
                             </div>
-                            <button class="bp-player-del" data-bp="del-player" data-id="${p.id}" title="Törlés">✕</button>
+                            <button class="bp-player-del" data-bp="del-player" data-id="${p.id}" title="Törlés" aria-label="Törlés">${icon('x')}</button>
                         </div>`;
                     }).join('')}
                 </div>`}
@@ -659,14 +660,14 @@ function addPlayer() {
     const name = input.value.trim();
     if (!name) return;
     if ((BP.roster.players || []).some(p => p.name.toLowerCase() === name.toLowerCase())) {
-        bpToast('Ilyen nevű játékos már van! 🙃', 'error');
+        bpToast('Ilyen nevű játékos már van!', 'error');
         return;
     }
     BP.roster.players = BP.roster.players || [];
     BP.roster.players.push({ id: uid(), name, emoji: emojiForName(name) });
     persistRoster();
     renderView();
-    bpToast(`${name} csatlakozott az arénához! 🍻`, 'success');
+    bpToast(`${name} csatlakozott az arénához!`, 'success');
     const ni = document.getElementById('bp-new-player');
     if (ni) ni.focus();
 }
@@ -683,15 +684,15 @@ function renderSetup(el) {
     const minPlayers = s.teamSize * 2;
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">🎯 Új meccs indítása</h3>
+            <h3 class="bp-section-title">Új meccs indítása</h3>
 
             <div class="bp-card">
-                <h4 class="bp-card-title">1️⃣ Poharak csapatonként <span class="bp-muted">(1–${MAX_CUPS}, te döntöd el)</span></h4>
+                <h4 class="bp-card-title">Poharak csapatonként <span class="bp-muted">(1–${MAX_CUPS}, te döntöd el)</span></h4>
                 ${cupsPickerHtml(s.cups, 'cups')}
             </div>
 
             <div class="bp-card">
-                <h4 class="bp-card-title">2️⃣ Csapat mérete</h4>
+                <h4 class="bp-card-title">Csapat mérete</h4>
                 <div class="bp-seg">
                     ${[1, 2, 3, 4, 5].map(n =>
                         `<button class="bp-seg-btn ${s.teamSize === n ? 'active' : ''}" data-bp="setup-teamsize" data-val="${n}">${n} fő</button>`
@@ -701,9 +702,9 @@ function renderSetup(el) {
             </div>
 
             <div class="bp-card">
-                <h4 class="bp-card-title">3️⃣ Ki játszik? <span class="bp-muted">(${s.selected.length} kiválasztva, min. ${minPlayers})</span></h4>
+                <h4 class="bp-card-title">Ki játszik? <span class="bp-muted">(${s.selected.length} kiválasztva, min. ${minPlayers})</span></h4>
                 ${players.length === 0
-                    ? `<p class="bp-muted">Nincs még játékos. <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="nav" data-view="players">👥 Játékosok hozzáadása</button></p>`
+                    ? `<p class="bp-muted">Nincs még játékos. <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="nav" data-view="players">Játékosok hozzáadása</button></p>`
                     : `<div class="bp-chip-grid">
                         ${players.map(p => `
                             <button class="bp-chip ${s.selected.includes(p.name) ? 'selected' : ''}" data-bp="toggle-select" data-name="${esc(p.name)}">
@@ -713,7 +714,7 @@ function renderSetup(el) {
             </div>
 
             <button class="bp-btn bp-btn-big bp-btn-primary ${s.selected.length < minPlayers ? 'disabled' : ''}" data-bp="draw-teams">
-                🎲 Csapatok kisorsolása
+                Csapatok kisorsolása
             </button>
             ${s.selected.length < minPlayers ? `<p class="bp-muted bp-center">Legalább ${minPlayers} játékos kell (${s.teamSize} fő/csapat)!</p>` : ''}
         </div>
@@ -729,7 +730,7 @@ function drawTeams() {
     const teamSize = s.teamSize || 2;
     const minPlayers = teamSize * 2;
     if (!s || s.selected.length < minPlayers) {
-        bpToast(`Válassz ki legalább ${minPlayers} játékost! 👥`, 'error');
+        bpToast(`Válassz ki legalább ${minPlayers} játékost!`, 'error');
         return;
     }
 
@@ -770,7 +771,7 @@ function showDrawOverlay(drawn) {
     ov.id = 'bp-overlay';
     ov.innerHTML = `
         <div class="bp-overlay-box bp-draw-box">
-            <h3 class="bp-draw-title" id="bp-draw-title">🎲 Sorsolás...</h3>
+            <h3 class="bp-draw-title" id="bp-draw-title">Sorsolás...</h3>
             <div class="bp-draw-pool" id="bp-draw-pool">
                 ${drawn.order.map(p => `<span class="bp-pool-chip" data-pool="${esc(p)}">${emojiForName(p)} ${esc(p)}</span>`).join('')}
             </div>
@@ -784,20 +785,20 @@ function showDrawOverlay(drawn) {
                         <div class="bp-teamname-edit" id="bp-name-edit-${ti}" style="display:none">
                             <input type="text" class="bp-input bp-team-name-input" id="bp-team-name-${ti}"
                                    value="${esc(teams[ti].name)}" maxlength="30" title="Saját csapatnév">
-                            <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="reroll-teamname" data-team="${ti}" title="Új véletlen név">🎲</button>
+                            <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="reroll-teamname" data-team="${ti}" title="Új véletlen név">${icon('dice')}</button>
                         </div>
                         <div class="bp-draw-slots" id="bp-draw-slots-${ti}">
                             ${teams[ti].players.map(() => '<div class="bp-draw-slot">&nbsp;</div>').join('')}
                         </div>
                     </div>`).join('')}
             </div>
-            <p class="bp-draw-hint" id="bp-draw-hint" style="display:none">✏️ Írd át a csapatneveket, ha sajátot szeretnétek!</p>
+            <p class="bp-draw-hint" id="bp-draw-hint" style="display:none">Írd át a csapatneveket, ha sajátot szeretnétek!</p>
             <div class="bp-draw-actions">
-                <button class="bp-btn bp-btn-ghost bp-btn-sm" id="bp-draw-skip">⏩ Ugorj a végére</button>
+                <button class="bp-btn bp-btn-ghost bp-btn-sm" id="bp-draw-skip">Ugorj a végére</button>
             </div>
             <div class="bp-draw-actions" id="bp-draw-actions" style="visibility:hidden">
-                <button class="bp-btn bp-btn-ghost" data-bp="redraw">🔁 Újrasorsolás</button>
-                <button class="bp-btn bp-btn-primary" data-bp="start-game">🚀 Kezdjük!</button>
+                <button class="bp-btn bp-btn-ghost" data-bp="redraw">Újrasorsolás</button>
+                <button class="bp-btn bp-btn-primary" data-bp="start-game">Kezdjük!</button>
             </div>
         </div>
     `;
@@ -836,7 +837,7 @@ function runDrawAnimation(ov, drawn) {
         if (finished) return;
         finished = true;
         const title = ov.querySelector('#bp-draw-title');
-        if (title) title.textContent = '⚔️ A csapatok készen állnak!';
+        if (title) title.textContent = 'A csapatok készen állnak!';
         [0, 1].forEach(ti => {
             const nameEl = ov.querySelector(`#bp-draw-name-${ti}`);
             const edit = ov.querySelector(`#bp-name-edit-${ti}`);
@@ -890,7 +891,7 @@ function runDrawAnimation(ov, drawn) {
         step();
     };
 
-    // ⏩ átugrás: azonnal a végeredmény
+    // átugrás: azonnal a végeredmény
     const skipBtn = ov.querySelector('#bp-draw-skip');
     if (skipBtn) skipBtn.addEventListener('click', () => {
         timers.forEach(clearTimeout);
@@ -949,7 +950,7 @@ function renderGame(el) {
     const g = BP.game;
     if (!g || g.winner != null) {
         el.innerHTML = `<div class="bp-empty card"><p>Nincs folyamatban lévő meccs.</p>
-            <button class="bp-btn bp-btn-primary" data-bp="nav" data-view="setup">🎯 Új meccs</button></div>`;
+            <button class="bp-btn bp-btn-primary" data-bp="nav" data-view="setup">Új meccs</button></div>`;
         return;
     }
 
@@ -965,12 +966,12 @@ function renderGame(el) {
                     <span class="bp-game-team-label">${esc(g.teams[1].name)} ${g.teams[1].emoji}</span>
                 </div>
                 <div class="bp-game-meta">
-                    <span>⏱️ <span id="bp-timer">0:00</span></span>
-                    <span>🏀 <span id="bp-throwcount">${throwsCount}</span> dobás</span>
+                    <span><span id="bp-timer">0:00</span></span>
+                    <span><span id="bp-throwcount">${throwsCount}</span> dobás</span>
                 </div>
                 <div class="bp-game-tools">
-                    <button class="bp-icon-btn" data-bp="help" title="Útmutató">❓</button>
-                    <button class="bp-icon-btn" data-bp="toggle-fs" title="Teljes képernyő">${BP.fullscreen ? '✕ Kilépés' : '⛶ Teljes képernyő'}</button>
+                    <button class="bp-icon-btn" data-bp="help" title="Útmutató" aria-label="Útmutató">${icon('help')}</button>
+                    <button class="bp-icon-btn" data-bp="toggle-fs" title="Teljes képernyő">${BP.fullscreen ? 'Kilépés' : 'Teljes képernyő'}</button>
                 </div>
             </div>
 
@@ -981,14 +982,14 @@ function renderGame(el) {
             <div class="bp-actionbar">
                 <div class="bp-actionbar-info" id="bp-thrower-info">
                     ${BP.thrower
-                        ? `🎯 <b>${esc(BP.thrower.player)}</b> dob <span class="bp-muted">(${esc(g.teams[BP.thrower.team].name)})</span>`
-                        : (throwsCount === 0 ? '👆 Válaszd ki, ki kezdi a meccset!' : '👆 Válassz dobó játékost!')}
+                        ? `<b>${esc(BP.thrower.player)}</b> dob <span class="bp-muted">(${esc(g.teams[BP.thrower.team].name)})</span>`
+                        : (throwsCount === 0 ? 'Válaszd ki, ki kezdi a meccset!' : 'Válassz dobó játékost!')}
                 </div>
                 <div class="bp-actionbar-btns">
-                    <button class="bp-btn bp-btn-bounce ${BP.bounceMode ? 'active' : ''}" data-bp="toggle-bounce" title="Pattintott dobás: 2 pohár!">✌️ Pattintott</button>
-                    <button class="bp-btn bp-btn-miss" data-bp="throw-miss">❌ Mellé</button>
-                    <button class="bp-btn bp-btn-ghost" data-bp="undo-throw" ${throwsCount === 0 ? 'disabled' : ''}>↩️ Vissza</button>
-                    <button class="bp-btn bp-btn-danger-ghost" data-bp="abort-game">⏹️</button>
+                    <button class="bp-btn bp-btn-bounce ${BP.bounceMode ? 'active' : ''}" data-bp="toggle-bounce" title="Pattintott dobás: 2 pohár!">Pattintott</button>
+                    <button class="bp-btn bp-btn-miss" data-bp="throw-miss">Mellé</button>
+                    <button class="bp-btn bp-btn-ghost" data-bp="undo-throw" ${throwsCount === 0 ? 'disabled' : ''}>Vissza</button>
+                    <button class="bp-btn bp-btn-danger-ghost" data-bp="abort-game">Megszakítás</button>
                 </div>
             </div>
             <p class="bp-game-hint" id="bp-game-hint">${BP.thrower
@@ -1031,8 +1032,8 @@ function renderTeamPanel(g, ti) {
                     return `<button class="bp-thrower-chip ${active ? 'active' : ''}" data-bp="pick-thrower" data-team="${ti}" data-name="${esc(p)}">
                         <span class="bp-thrower-emoji">${emojiForName(p)}</span>
                         <span class="bp-thrower-name">${esc(p)}</span>
-                        <span class="bp-thrower-stat">${s.cups}🍺 ${s.throws}🏀</span>
-                        ${s.curStreak >= 2 ? `<span class="bp-streak">🔥${s.curStreak}</span>` : ''}
+                        <span class="bp-thrower-stat">${s.cups} pohár, ${s.throws} dobás</span>
+                        ${s.curStreak >= 2 ? `<span class="bp-streak">${s.curStreak} zsinórban</span>` : ''}
                     </button>`;
                 }).join('')}
             </div>
@@ -1136,7 +1137,6 @@ function ballFlight(fromEl, toEl, arcClass, onLand) {
     wrap.className = 'bp-ball-x';
     const ball = document.createElement('div');
     ball.className = `bp-ball-y ${arcClass}`;
-    ball.textContent = '⚪';
     wrap.appendChild(ball);
     container.appendChild(wrap);
 
@@ -1213,7 +1213,7 @@ function undoThrow() {
     BP.thrower = { team: last.team, player: last.p };
     saveDraft();
     renderView();
-    bpToast('Utolsó dobás visszavonva. ↩️');
+    bpToast('Utolsó dobás visszavonva.');
 }
 
 function abortGame() {
@@ -1275,17 +1275,17 @@ function showVictoryOverlay(game, championName) {
     ov.id = 'bp-overlay';
     ov.innerHTML = `
         <div class="bp-overlay-box bp-victory-box">
-            <div class="bp-trophy">🏆</div>
+            <div class="bp-trophy">${SorUi.cap('1.', { unlocked: true })}</div>
             <h2 class="bp-victory-title">${w.emoji} ${esc(w.name)}</h2>
             <p class="bp-victory-sub">nyerte a meccset!</p>
             <div class="bp-victory-score">${ts[0].cups} : ${ts[1].cups} <span class="bp-muted">eltalált pohár</span></div>
-            ${mvp ? `<div class="bp-mvp-badge">⭐ MVP: <b>${esc(mvp.name)}</b> (${mvp.cups} pohár)</div>` : ''}
-            ${championName ? `<div class="bp-champion-note">👑 Ezzel eldőlt a bajnokság: <b>${esc(championName)}</b> a bajnok!</div>` : ''}
+            ${mvp ? `<div class="bp-mvp-badge">MVP: <b>${esc(mvp.name)}</b> (${mvp.cups} pohár)</div>` : ''}
+            ${championName ? `<div class="bp-champion-note">Ezzel eldőlt a bajnokság: <b>${esc(championName)}</b> a bajnok!</div>` : ''}
             <div class="bp-victory-actions">
-                <button class="bp-btn bp-btn-primary" data-bp="show-stats" data-id="${game.id}">📊 Részletes statisztika</button>
+                <button class="bp-btn bp-btn-primary" data-bp="show-stats" data-id="${game.id}">Részletes statisztika</button>
                 ${game.tournamentId
-                    ? `<button class="bp-btn bp-btn-ghost" data-bp="back-to-tour" data-id="${game.tournamentId}">🏆 Vissza a bajnoksághoz</button>`
-                    : `<button class="bp-btn bp-btn-ghost" data-bp="victory-home">🏠 Kezdőlap</button>`}
+                    ? `<button class="bp-btn bp-btn-ghost" data-bp="back-to-tour" data-id="${game.tournamentId}">Vissza a bajnoksághoz</button>`
+                    : `<button class="bp-btn bp-btn-ghost" data-bp="victory-home">Kezdőlap</button>`}
             </div>
         </div>
     `;
@@ -1309,7 +1309,7 @@ function renderStatsView(el) {
     if (!g) { setView('home'); return; }
     el.innerHTML = `<div id="bp-stats-container"></div>
         <div class="bp-center" style="margin-top:16px">
-            <button class="bp-btn bp-btn-ghost" data-bp="nav" data-view="${BP.statsBackView}">⬅️ Vissza</button>
+            <button class="bp-btn bp-btn-ghost" data-bp="nav" data-view="${BP.statsBackView}">Vissza</button>
         </div>`;
     renderGameStats(g, document.getElementById('bp-stats-container'));
 }
@@ -1329,38 +1329,38 @@ function renderGameStats(game, container) {
             <div class="bp-stats-team ${game.winner === 0 ? 'winner' : ''}">
                 <span class="bp-stats-emoji">${game.teams[0].emoji}</span>
                 <span>${esc(game.teams[0].name)}</span>
-                ${game.winner === 0 ? '<span class="bp-crown">👑</span>' : ''}
+                ${game.winner === 0 ? '<span class="bp-crown">Győztes</span>' : ''}
             </div>
             <div class="bp-stats-score">${ts[0].cups} : ${ts[1].cups}</div>
             <div class="bp-stats-team ${game.winner === 1 ? 'winner' : ''}">
                 <span class="bp-stats-emoji">${game.teams[1].emoji}</span>
                 <span>${esc(game.teams[1].name)}</span>
-                ${game.winner === 1 ? '<span class="bp-crown">👑</span>' : ''}
+                ${game.winner === 1 ? '<span class="bp-crown">Győztes</span>' : ''}
             </div>
         </div>
         <div class="bp-stats-meta">
-            <span>📅 ${fmtDate(game.date)}</span>
-            <span>⏱️ ${fmtDuration(game.durationSec)}</span>
-            <span>🏀 ${totalThrows} dobás</span>
-            <span>🥤 ${game.cupsPerSide} pohár/oldal</span>
+            <span>${fmtDate(game.date)}</span>
+            <span>${fmtDuration(game.durationSec)}</span>
+            <span>${totalThrows} dobás</span>
+            <span>${game.cupsPerSide} pohár/oldal</span>
         </div>
 
         ${mvp ? `<div class="bp-mvp-card bp-anim-in">
-            <span class="bp-mvp-star">⭐</span>
+            <span class="bp-mvp-star">${SorUi.cap('MVP', { unlocked: true })}</span>
             <div>
                 <div class="bp-mvp-title">A meccs MVP-je</div>
                 <div class="bp-mvp-name">${emojiForName(mvp.name)} ${esc(mvp.name)}</div>
-                <div class="bp-muted">${mvp.cups} eltalált pohár · ${pct(mvp.hits + mvp.bounces, mvp.throws)}% pontosság · 🔥${mvp.bestStreak} sorozat</div>
+                <div class="bp-muted">${mvp.cups} eltalált pohár, ${pct(mvp.hits + mvp.bounces, mvp.throws)}% pontosság, ${mvp.bestStreak} dobásos sorozat</div>
             </div>
         </div>` : ''}
 
         <div class="bp-card">
-            <h4 class="bp-card-title">⚔️ Csapat összehasonlítás</h4>
+            <h4 class="bp-card-title">Csapat összehasonlítás</h4>
             ${[
-                { label: '🍺 Eltalált poharak', a: ts[0].cups, b: ts[1].cups },
-                { label: '🏀 Dobások', a: ts[0].throws, b: ts[1].throws },
-                { label: '🎯 Pontosság', a: ts[0].hitPct, b: ts[1].hitPct, suffix: '%' },
-                { label: '🔥 Leghosszabb sorozat', a: ts[0].bestStreak, b: ts[1].bestStreak }
+                { label: 'Eltalált poharak', a: ts[0].cups, b: ts[1].cups },
+                { label: 'Dobások', a: ts[0].throws, b: ts[1].throws },
+                { label: 'Pontosság', a: ts[0].hitPct, b: ts[1].hitPct, suffix: '%' },
+                { label: 'Leghosszabb sorozat', a: ts[0].bestStreak, b: ts[1].bestStreak }
             ].map(row => {
                 const m = Math.max(row.a, row.b, 1);
                 return `<div class="bp-vs-row">
@@ -1376,23 +1376,23 @@ function renderGameStats(game, container) {
         </div>
 
         <div class="bp-card">
-            <h4 class="bp-card-title">👤 Játékos statisztikák</h4>
+            <h4 class="bp-card-title">Játékos statisztikák</h4>
             <div class="bp-table-scroll">
                 <table class="bp-table">
                     <thead><tr>
-                        <th>Játékos</th><th>Csapat</th><th>🏀 Dobás</th><th>🎯 Találat</th>
-                        <th>✌️ Pattintott</th><th>🍺 Pohár</th><th>%</th><th>🔥 Sorozat</th>
+                        <th>Játékos</th><th>Csapat</th><th>Dobás</th><th>Találat</th>
+                        <th>Pattintott</th><th>Pohár</th><th>%</th><th>Sorozat</th>
                     </tr></thead>
                     <tbody>
                         ${pl.map(s => `<tr class="${mvp && s.name === mvp.name ? 'bp-row-mvp' : ''}">
-                            <td>${emojiForName(s.name)} ${esc(s.name)} ${mvp && s.name === mvp.name ? '⭐' : ''}</td>
+                            <td>${emojiForName(s.name)} ${esc(s.name)} ${mvp && s.name === mvp.name ? '(MVP)' : ''}</td>
                             <td>${game.teams[s.team].emoji}</td>
                             <td>${s.throws}</td>
                             <td>${s.hits + s.bounces}</td>
                             <td>${s.bounces}</td>
                             <td><b>${s.cups}</b></td>
                             <td>${pct(s.hits + s.bounces, s.throws)}%</td>
-                            <td>${s.bestStreak >= 2 ? '🔥' : ''}${s.bestStreak}</td>
+                            <td>${s.bestStreak}</td>
                         </tr>`).join('')}
                     </tbody>
                 </table>
@@ -1400,12 +1400,12 @@ function renderGameStats(game, container) {
         </div>
 
         <div class="bp-card">
-            <h4 class="bp-card-title">📈 Poharak alakulása</h4>
+            <h4 class="bp-card-title">Poharak alakulása</h4>
             <div class="bp-chart-wrap"><canvas id="bp-chart-timeline"></canvas></div>
         </div>
 
         <div class="bp-card">
-            <h4 class="bp-card-title">🎬 Dobások idővonala</h4>
+            <h4 class="bp-card-title">Dobások idővonala</h4>
             <div class="bp-timeline">
                 ${game.throws.map(th => `
                     <span class="bp-tl-dot ${th.r === 'miss' ? 'miss' : 'hit'} team-${th.team}"
@@ -1413,7 +1413,7 @@ function renderGameStats(game, container) {
                         ${th.r === 'miss' ? '·' : (th.r === 'bounce' ? '✌' : '●')}
                     </span>`).join('')}
             </div>
-            <p class="bp-muted bp-tl-legend">● találat · ✌ pattintott · <span style="opacity:.55">·</span> mellé — színek: <span class="bp-tl-team0">■</span> ${esc(game.teams[0].name)}, <span class="bp-tl-team1">■</span> ${esc(game.teams[1].name)}</p>
+            <p class="bp-muted bp-tl-legend">● találat, ✌ pattintott, <span style="opacity:.55">·</span> mellé. Színek: <span class="bp-tl-team0">■</span> ${esc(game.teams[0].name)}, <span class="bp-tl-team1">■</span> ${esc(game.teams[1].name)}</p>
         </div>
     `;
 
@@ -1425,7 +1425,7 @@ function renderTimelineChart(game) {
     if (!canvas) return;
     if (typeof Chart === 'undefined') {
         // Ha a Chart.js (CDN) nem érhető el, ne maradjon üres doboz
-        canvas.parentElement.innerHTML = '<p class="bp-muted bp-center">A grafikonhoz internetkapcsolat szükséges (Chart.js). 📶</p>';
+        canvas.parentElement.innerHTML = '<p class="bp-muted bp-center">A grafikonhoz internetkapcsolat szükséges (Chart.js).</p>';
         return;
     }
 
@@ -1441,23 +1441,23 @@ function renderTimelineChart(game) {
         dataB.push(b);
     });
 
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#8a73ff';
+    const [accent, ink, grid] = ['--acc', '--mut', '--line'].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim());
     BP.charts.timeline = new Chart(canvas, {
         type: 'line',
         data: {
             labels,
             datasets: [
                 { label: game.teams[0].name, data: dataA, borderColor: accent, backgroundColor: 'transparent', tension: 0.25, pointRadius: 2 },
-                { label: game.teams[1].name, data: dataB, borderColor: '#f472b6', backgroundColor: 'transparent', tension: 0.25, pointRadius: 2 }
+                { label: game.teams[1].name, data: dataB, borderColor: '#ff7a5c', backgroundColor: 'transparent', tension: 0.25, pointRadius: 2 }
             ]
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: { labels: { color: '#ddd' } } },
+            plugins: { legend: { labels: { color: ink } } },
             scales: {
-                x: { title: { display: true, text: 'Dobások', color: '#aaa' }, ticks: { color: '#aaa' }, grid: { color: 'rgba(255,255,255,.06)' } },
-                y: { beginAtZero: true, title: { display: true, text: 'Poharak', color: '#aaa' }, ticks: { color: '#aaa', precision: 0 }, grid: { color: 'rgba(255,255,255,.06)' } }
+                x: { title: { display: true, text: 'Dobások', color: ink }, ticks: { color: ink }, grid: { color: grid } },
+                y: { beginAtZero: true, title: { display: true, text: 'Poharak', color: ink }, ticks: { color: ink, precision: 0 }, grid: { color: grid } }
             }
         }
     });
@@ -1468,12 +1468,12 @@ function renderTimelineChart(game) {
 function renderHistory(el) {
     const finished = BP.games.filter(g => g.winner != null);
     if (finished.length === 0) {
-        el.innerHTML = '<div class="bp-empty card"><p>Még nincs lejátszott meccs. 🕸️</p></div>';
+        el.innerHTML = '<div class="bp-empty card"><p>Még nincs lejátszott meccs.</p></div>';
         return;
     }
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">📜 Meccs előzmények <span class="bp-muted">(${finished.length})</span></h3>
+            <h3 class="bp-section-title">Meccs előzmények <span class="bp-muted">(${finished.length})</span></h3>
             <div class="bp-history-list">
                 ${finished.map(g => {
                     const ts = gameTeamStats(g);
@@ -1487,15 +1487,15 @@ function renderHistory(el) {
                                 <b class="${g.winner === 1 ? 'bp-win' : ''}">${esc(g.teams[1].name)} ${g.teams[1].emoji}</b>
                             </span>
                             <span class="bp-history-meta">
-                                ${tour ? `<span class="bp-tag">🏆 ${esc(tour.name)}</span>` : ''}
+                                ${tour ? `<span class="bp-tag">${esc(tour.name)}</span>` : ''}
                                 <span class="bp-muted">${fmtDate(g.date)}</span>
-                                <span class="bp-chevron">${open ? '▲' : '▼'}</span>
+                                <span class="bp-chevron">${icon(open ? 'up' : 'down')}</span>
                             </span>
                         </button>
                         ${open ? `<div class="bp-history-body">
                             <div id="bp-hist-stats-${g.id}"></div>
                             <div class="bp-center">
-                                <button class="bp-btn bp-btn-danger-ghost bp-btn-sm" data-bp="del-game" data-id="${g.id}">🗑️ Meccs törlése</button>
+                                <button class="bp-btn bp-btn-danger-ghost bp-btn-sm" data-bp="del-game" data-id="${g.id}">Meccs törlése</button>
                             </div>
                         </div>` : ''}
                     </div>`;
@@ -1516,7 +1516,7 @@ function deleteGame(id) {
     if (BP.historyOpenId === id) BP.historyOpenId = null;
     writeCache();
     bpApi({ action: 'BEERPONG_DELETE', type: 'game', id })
-        .then(r => bpToast(r.queued ? 'Offline: a törlés sorban áll. 📡' : 'Meccs törölve. 🗑️', 'success'))
+        .then(r => bpToast(r.queued ? 'Offline: a törlés sorban áll.' : 'Meccs törölve.', 'success'))
         .catch(err => bpToast('Törlési hiba: ' + err.message, 'error'));
     renderView();
 }
@@ -1524,13 +1524,13 @@ function deleteGame(id) {
 // ---------- LEADERBOARD ----------
 
 const LB_COLS = [
-    { key: 'wins', label: '🏆 Győzelem' },
-    { key: 'games', label: '🎮 Meccs' },
+    { key: 'wins', label: 'Győzelem' },
+    { key: 'games', label: 'Meccs' },
     { key: 'winPct', label: 'Win %' },
-    { key: 'cups', label: '🍺 Pohár' },
-    { key: 'hitPct', label: '🎯 Pontosság' },
-    { key: 'bestStreak', label: '🔥 Sorozat' },
-    { key: 'mvps', label: '⭐ MVP' }
+    { key: 'cups', label: 'Pohár' },
+    { key: 'hitPct', label: 'Pontosság' },
+    { key: 'bestStreak', label: 'Sorozat' },
+    { key: 'mvps', label: 'MVP' }
 ];
 
 function renderLeaderboard(el) {
@@ -1544,27 +1544,27 @@ function renderLeaderboard(el) {
 
     const podium = list.slice(0, 3);
     const podiumOrder = [1, 0, 2]; // ezüst - arany - bronz elrendezés
-    const medals = ['🥇', '🥈', '🥉'];
+    const medals = ['1.', '2.', '3.'];
 
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">🥇 Sörpong toplista <span class="bp-muted">– csak a te profilodon</span></h3>
+            <h3 class="bp-section-title">Sörpong toplista <span class="bp-muted">– csak a te profilodon</span></h3>
             <div class="bp-seg bp-lb-seg">
-                <button class="bp-seg-btn ${isSolo ? 'active' : ''}" data-bp="lb-tab" data-tab="egyeni">👤 Egyéni</button>
-                <button class="bp-seg-btn ${!isSolo ? 'active' : ''}" data-bp="lb-tab" data-tab="csapat">👥 Csapat</button>
+                <button class="bp-seg-btn ${isSolo ? 'active' : ''}" data-bp="lb-tab" data-tab="egyeni">Egyéni</button>
+                <button class="bp-seg-btn ${!isSolo ? 'active' : ''}" data-bp="lb-tab" data-tab="csapat">Csapat</button>
             </div>
 
-            ${list.length === 0 ? '<div class="bp-empty card"><p>Még nincs adat – játsszatok pár meccset! 🍻</p></div>' : `
+            ${list.length === 0 ? '<div class="bp-empty card"><p>Még nincs adat – játsszatok pár meccset!</p></div>' : `
             <div class="bp-podium">
                 ${podiumOrder.filter(i => podium[i]).map(i => {
                     const e = podium[i];
                     const displayName = isSolo ? e.name : e.name;
                     return `<div class="bp-podium-col rank-${i + 1}">
-                        <div class="bp-podium-avatar">${isSolo ? emojiForName(e.name) : (e.emoji || '👥')}</div>
+                        <div class="bp-podium-avatar">${isSolo ? emojiForName(e.name) : (e.emoji || icon('users'))}</div>
                         <div class="bp-podium-name">${esc(displayName)}</div>
                         <div class="bp-podium-medal">${medals[i]}</div>
                         <div class="bp-podium-block">
-                            <div class="bp-podium-wins">${e.wins} 🏆</div>
+                            <div class="bp-podium-wins">${e.wins} győzelem</div>
                             <div class="bp-muted">${e.games} meccs</div>
                         </div>
                     </div>`;
@@ -1579,7 +1579,7 @@ function renderLeaderboard(el) {
                             <th>${isSolo ? 'Játékos' : 'Csapat'}</th>
                             ${isSolo
                                 ? LB_COLS.map(c => `<th class="bp-sortable ${BP.lbSort.key === c.key ? 'sorted' : ''}" data-bp="lb-sort" data-key="${c.key}">${c.label} ${BP.lbSort.key === c.key ? '▼' : ''}</th>`).join('')
-                                : '<th>🏆 Győzelem</th><th>🎮 Meccs</th><th>Win %</th><th>🍺 Pohár</th><th>🎯 Pontosság</th>'}
+                                : '<th>Győzelem</th><th>Meccs</th><th>Win %</th><th>Pohár</th><th>Pontosság</th>'}
                         </tr></thead>
                         <tbody>
                             ${list.map((e, i) => `<tr class="${i < 3 ? 'bp-lb-top' : ''}">
@@ -1587,7 +1587,7 @@ function renderLeaderboard(el) {
                                 <td class="bp-lb-name">
                                     ${isSolo
                                         ? `${emojiForName(e.name)} ${esc(e.name)}`
-                                        : `${e.emoji || '👥'} ${esc(e.name)}<div class="bp-muted bp-lb-members">${(e.players || []).map(esc).join(', ')}</div>`}
+                                        : `${e.emoji || ''} ${esc(e.name)}<div class="bp-muted bp-lb-members">${(e.players || []).map(esc).join(', ')}</div>`}
                                 </td>
                                 ${isSolo
                                     ? LB_COLS.map(c => `<td>${e[c.key]}${c.key.endsWith('Pct') ? '%' : ''}</td>`).join('')
@@ -1610,7 +1610,7 @@ function entityById(t, id) {
 function roundName(t, round) {
     const totalRounds = Math.max(...t.matches.map(m => m.round));
     const left = totalRounds - round;
-    if (left === 0) return '🏆 Döntő';
+    if (left === 0) return 'Döntő';
     if (left === 1) return 'Elődöntő';
     if (left === 2) return 'Negyeddöntő';
     return `${round}. kör`;
@@ -1629,20 +1629,20 @@ function renderTournament(el) {
 
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">🏆 Bajnokságok</h3>
-            <button class="bp-btn bp-btn-big bp-btn-primary" data-bp="new-tour">➕ Új bajnokság indítása</button>
+            <h3 class="bp-section-title">Bajnokságok</h3>
+            <button class="bp-btn bp-btn-big bp-btn-primary" data-bp="new-tour">Új bajnokság indítása</button>
 
-            ${active.length ? `<h4 class="bp-sub-title">🔥 Folyamatban</h4>
+            ${active.length ? `<h4 class="bp-sub-title">Folyamatban</h4>
             <div class="bp-tour-list">
                 ${active.map(t => tournamentCard(t)).join('')}
             </div>` : ''}
 
-            ${finished.length ? `<h4 class="bp-sub-title">✅ Befejezett</h4>
+            ${finished.length ? `<h4 class="bp-sub-title">Befejezett</h4>
             <div class="bp-tour-list">
                 ${finished.map(t => tournamentCard(t)).join('')}
             </div>` : ''}
 
-            ${(active.length + finished.length) === 0 ? '<div class="bp-empty card" style="margin-top:14px"><p>Még nem volt bajnokság. Indíts egyet, és derüljön ki, ki a király! 👑</p></div>' : ''}
+            ${(active.length + finished.length) === 0 ? '<div class="bp-empty card" style="margin-top:14px"><p>Még nem volt bajnokság. Indíts egyet, és derüljön ki, ki a király!</p></div>' : ''}
         </div>
     `;
 }
@@ -1653,16 +1653,16 @@ function tournamentCard(t) {
     const champ = t.champion ? entityById(t, t.champion) : null;
     return `<div class="bp-tour-card bp-anim-in">
         <div class="bp-tour-card-head">
-            <span class="bp-tour-card-name">${t.format === 'kieses' ? '🪜' : '🔁'} ${esc(t.name)}</span>
-            <span class="bp-tag">${t.mode === 'egyeni' ? '👤 Egyéni' : '👥 Csapat'}</span>
+            <span class="bp-tour-card-name">${esc(t.name)}</span>
+            <span class="bp-tag">${t.mode === 'egyeni' ? 'Egyéni' : 'Csapat'}</span>
         </div>
         <div class="bp-muted">${fmtDate(t.date)} · ${t.entities.length} résztvevő · ${t.cupsPerSide} pohár</div>
-        ${champ ? `<div class="bp-tour-champ">👑 Bajnok: <b>${champ.emoji} ${esc(champ.name)}</b></div>`
+        ${champ ? `<div class="bp-tour-champ">Bajnok: <b>${champ.emoji} ${esc(champ.name)}</b></div>`
                 : `<div class="bp-progress"><span class="bp-progress-fill" style="width:${pct(done, total)}%"></span></div>
                    <div class="bp-muted">${done}/${total} meccs lejátszva</div>`}
         <div class="bp-tour-card-actions">
-            <button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="open-tour" data-id="${t.id}">${t.status === 'active' ? '▶️ Folytatás' : '📊 Megtekintés'}</button>
-            <button class="bp-btn bp-btn-danger-ghost bp-btn-sm" data-bp="del-tour" data-id="${t.id}">🗑️</button>
+            <button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="open-tour" data-id="${t.id}">${t.status === 'active' ? 'Folytatás' : 'Megtekintés'}</button>
+            <button class="bp-btn bp-btn-danger-ghost bp-btn-sm" data-bp="del-tour" data-id="${t.id}" aria-label="Bajnokság törlése">${icon('trash')}</button>
         </div>
     </div>`;
 }
@@ -1674,7 +1674,7 @@ function renderTournamentForm(el) {
 
     el.innerHTML = `
         <div class="bp-section">
-            <h3 class="bp-section-title">➕ Új bajnokság</h3>
+            <h3 class="bp-section-title">Új bajnokság</h3>
 
             <div class="bp-card">
                 <h4 class="bp-card-title">Bajnokság neve</h4>
@@ -1685,8 +1685,8 @@ function renderTournamentForm(el) {
             <div class="bp-card">
                 <h4 class="bp-card-title">Típus</h4>
                 <div class="bp-seg">
-                    <button class="bp-seg-btn ${f.mode === 'egyeni' ? 'active' : ''}" data-bp="tf-mode" data-val="egyeni">👤 Egyéni<br><small>mindenki magáért</small></button>
-                    <button class="bp-seg-btn ${f.mode === 'csapat' ? 'active' : ''}" data-bp="tf-mode" data-val="csapat">👥 Csapat<br><small>sorsolt csapatok</small></button>
+                    <button class="bp-seg-btn ${f.mode === 'egyeni' ? 'active' : ''}" data-bp="tf-mode" data-val="egyeni">Egyéni<br><small>mindenki magáért</small></button>
+                    <button class="bp-seg-btn ${f.mode === 'csapat' ? 'active' : ''}" data-bp="tf-mode" data-val="csapat">Csapat<br><small>sorsolt csapatok</small></button>
                 </div>
                 ${f.mode === 'csapat' ? `
                 <div class="bp-form-row">
@@ -1701,8 +1701,8 @@ function renderTournamentForm(el) {
             <div class="bp-card">
                 <h4 class="bp-card-title">Lebonyolítás</h4>
                 <div class="bp-seg">
-                    <button class="bp-seg-btn ${f.format === 'kieses' ? 'active' : ''}" data-bp="tf-format" data-val="kieses">🪜 Kieséses<br><small>ágrajz, egyenes kiesés</small></button>
-                    <button class="bp-seg-btn ${f.format === 'kormerkozes' ? 'active' : ''}" data-bp="tf-format" data-val="kormerkozes">🔁 Körmérkőzés<br><small>mindenki mindenkivel</small></button>
+                    <button class="bp-seg-btn ${f.format === 'kieses' ? 'active' : ''}" data-bp="tf-format" data-val="kieses">Kieséses<br><small>ágrajz, egyenes kiesés</small></button>
+                    <button class="bp-seg-btn ${f.format === 'kormerkozes' ? 'active' : ''}" data-bp="tf-format" data-val="kormerkozes">Körmérkőzés<br><small>mindenki mindenkivel</small></button>
                 </div>
             </div>
 
@@ -1714,7 +1714,7 @@ function renderTournamentForm(el) {
             <div class="bp-card">
                 <h4 class="bp-card-title">Résztvevők <span class="bp-muted">(${f.selected.length} kiválasztva, min. ${minPlayers})</span></h4>
                 ${players.length === 0
-                    ? `<p class="bp-muted">Nincs még játékos. <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="nav" data-view="players">👥 Játékosok hozzáadása</button></p>`
+                    ? `<p class="bp-muted">Nincs még játékos. <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="nav" data-view="players">Játékosok hozzáadása</button></p>`
                     : `<div class="bp-chip-grid">
                         ${players.map(p => `
                             <button class="bp-chip ${f.selected.includes(p.name) ? 'selected' : ''}" data-bp="tf-toggle" data-name="${esc(p.name)}">
@@ -1725,7 +1725,7 @@ function renderTournamentForm(el) {
 
             <div class="bp-form-actions">
                 <button class="bp-btn bp-btn-ghost" data-bp="tf-cancel">Mégse</button>
-                <button class="bp-btn bp-btn-primary bp-btn-big ${f.selected.length < minPlayers ? 'disabled' : ''}" data-bp="tf-create">🎲 Sorsolás és indítás</button>
+                <button class="bp-btn bp-btn-primary bp-btn-big ${f.selected.length < minPlayers ? 'disabled' : ''}" data-bp="tf-create">Sorsolás és indítás</button>
             </div>
         </div>
     `;
@@ -1795,7 +1795,7 @@ function createTournament() {
     BP.tourForm = null;
     BP.activeTournamentId = t.id;
     renderView();
-    bpToast('Bajnokság kisorsolva! Sok sikert! 🏆', 'success');
+    bpToast('Bajnokság kisorsolva! Sok sikert!', 'success');
     if (typeof confetti === 'function') confetti({ particleCount: 80, spread: 90, origin: { y: 0.5 }, zIndex: 10050 });
 }
 
@@ -1946,21 +1946,21 @@ function renderTournamentDetail(el, t) {
     el.innerHTML = `
         <div class="bp-section">
             <div class="bp-tour-detail-head">
-                <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="close-tour">⬅️ Bajnokságok</button>
-                <h3 class="bp-section-title">${t.format === 'kieses' ? '🪜' : '🔁'} ${esc(t.name)}</h3>
+                <button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="close-tour">Vissza a bajnokságokhoz</button>
+                <h3 class="bp-section-title">${esc(t.name)}</h3>
                 <div class="bp-tour-detail-tags">
-                    <span class="bp-tag">${t.mode === 'egyeni' ? '👤 Egyéni' : '👥 Csapat'}</span>
+                    <span class="bp-tag">${t.mode === 'egyeni' ? 'Egyéni' : 'Csapat'}</span>
                     <span class="bp-tag">${t.cupsPerSide} pohár</span>
                     <span class="bp-tag">${done}/${total} meccs</span>
                 </div>
             </div>
 
             ${champ ? `<div class="bp-champion-banner">
-                <span class="bp-champion-crown">👑</span>
+                <span class="bp-champion-crown">${SorUi.cap('1.', { unlocked: true })}</span>
                 <div><div class="bp-muted">A bajnokság győztese</div>
                 <div class="bp-champion-name">${champ.emoji} ${esc(champ.name)}</div>
                 ${t.mode === 'csapat' ? `<div class="bp-muted">${(champ.players || []).map(esc).join(', ')}</div>` : ''}</div>
-                <span class="bp-champion-crown">🏆</span>
+                
             </div>` : ''}
 
             ${t.format === 'kieses' ? renderBracket(t) : renderRoundRobin(t)}
@@ -1995,9 +1995,9 @@ function bracketMatchHtml(t, m) {
     return `<div class="bp-bracket-match ${m.winner != null ? 'done' : ''} ${playable ? 'playable' : ''}">
         ${slot(a, m.winner != null && m.winner === m.a, m.aCups)}
         ${slot(b, m.winner != null && m.winner === m.b, m.bCups)}
-        ${playable ? `<button class="bp-btn bp-btn-primary bp-btn-sm bp-bracket-play" data-bp="play-match" data-tour="${t.id}" data-match="${m.id}">▶️ Lejátszás</button>` : ''}
-        ${isBye ? '<div class="bp-bracket-bye">erőnyerő ✨</div>' : ''}
-        ${m.gameId ? `<button class="bp-bracket-statlink" data-bp="show-stats" data-id="${m.gameId}">📊 statisztika</button>` : ''}
+        ${playable ? `<button class="bp-btn bp-btn-primary bp-btn-sm bp-bracket-play" data-bp="play-match" data-tour="${t.id}" data-match="${m.id}">Lejátszás</button>` : ''}
+        ${isBye ? '<div class="bp-bracket-bye">erőnyerő</div>' : ''}
+        ${m.gameId ? `<button class="bp-bracket-statlink" data-bp="show-stats" data-id="${m.gameId}">statisztika</button>` : ''}
     </div>`;
 }
 
@@ -2006,14 +2006,14 @@ function renderRoundRobin(t) {
     const rounds = [...new Set(t.matches.map(m => m.round))].sort((a, b) => a - b);
     return `
         <div class="bp-card">
-            <h4 class="bp-card-title">📋 Tabella <span class="bp-muted">(győzelem = 3 pont)</span></h4>
+            <h4 class="bp-card-title">Tabella <span class="bp-muted">(győzelem = 3 pont)</span></h4>
             <div class="bp-table-scroll">
                 <table class="bp-table">
-                    <thead><tr><th>#</th><th>${t.mode === 'egyeni' ? 'Játékos' : 'Csapat'}</th><th>M</th><th>GY</th><th>V</th><th>🍺 +</th><th>🍺 −</th><th>+/−</th><th>Pont</th></tr></thead>
+                    <thead><tr><th>#</th><th>${t.mode === 'egyeni' ? 'Játékos' : 'Csapat'}</th><th>M</th><th>GY</th><th>V</th><th>Pohár +</th><th>Pohár −</th><th>+/−</th><th>Pont</th></tr></thead>
                     <tbody>
                         ${standings.map((s, i) => `<tr class="${i === 0 && t.status === 'finished' ? 'bp-row-mvp' : ''}">
                             <td>${i + 1}</td>
-                            <td>${s.emoji} ${esc(s.name)} ${i === 0 && t.status === 'finished' ? '👑' : ''}</td>
+                            <td>${s.emoji} ${esc(s.name)} ${i === 0 && t.status === 'finished' ? '(bajnok)' : ''}</td>
                             <td>${s.played}</td><td>${s.wins}</td><td>${s.losses}</td>
                             <td>${s.cupsFor}</td><td>${s.cupsAgainst}</td>
                             <td>${s.diff > 0 ? '+' : ''}${s.diff}</td>
@@ -2035,8 +2035,8 @@ function renderRoundRobin(t) {
                         <span class="bp-rr-side ${m.winner === m.a ? 'winner' : ''}">${a ? `${a.emoji} ${esc(a.name)}` : '—'}</span>
                         <span class="bp-rr-mid">${m.winner != null ? `${m.aCups} : ${m.bCups}` : 'vs'}</span>
                         <span class="bp-rr-side right ${m.winner === m.b ? 'winner' : ''}">${b ? `${b.emoji} ${esc(b.name)}` : '—'}</span>
-                        ${playable ? `<button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="play-match" data-tour="${t.id}" data-match="${m.id}">▶️</button>`
-                                   : (m.gameId ? `<button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="show-stats" data-id="${m.gameId}">📊</button>` : '')}
+                        ${playable ? `<button class="bp-btn bp-btn-primary bp-btn-sm" data-bp="play-match" data-tour="${t.id}" data-match="${m.id}">Lejátszás</button>`
+                                   : (m.gameId ? `<button class="bp-btn bp-btn-ghost bp-btn-sm" data-bp="show-stats" data-id="${m.gameId}">Statisztika</button>` : '')}
                     </div>`;
                 }).join('')}
             </div>
@@ -2046,7 +2046,7 @@ function renderRoundRobin(t) {
 
 function playTournamentMatch(tourId, matchId) {
     if (BP.game && BP.game.winner == null) {
-        bpToast('Előbb fejezd be (vagy szakítsd meg) a folyamatban lévő meccset! ⏳', 'error');
+        bpToast('Előbb fejezd be (vagy szakítsd meg) a folyamatban lévő meccset!', 'error');
         setView('game');
         return;
     }
@@ -2085,7 +2085,7 @@ function deleteTournament(id) {
     if (BP.activeTournamentId === id) BP.activeTournamentId = null;
     writeCache();
     bpApi({ action: 'BEERPONG_DELETE', type: 'tournament', id })
-        .then(r => bpToast(r.queued ? 'Offline: a törlés sorban áll. 📡' : 'Bajnokság törölve. 🗑️', 'success'))
+        .then(r => bpToast(r.queued ? 'Offline: a törlés sorban áll.' : 'Bajnokság törölve.', 'success'))
         .catch(err => bpToast('Törlési hiba: ' + err.message, 'error'));
     renderView();
 }
@@ -2098,7 +2098,7 @@ function closeOverlay() {
     if (ov) ov.remove();
 }
 
-// ---------- ÚTMUTATÓ (❓) ----------
+// ---------- ÚTMUTATÓ ----------
 
 function showHelpOverlay() {
     closeOverlay();
@@ -2107,36 +2107,36 @@ function showHelpOverlay() {
     ov.id = 'bp-overlay';
     ov.innerHTML = `
         <div class="bp-overlay-box bp-help-box">
-            <button class="bp-help-close" data-bp="close-overlay" title="Bezárás">✕</button>
-            <h3 class="bp-draw-title">❓ Sörpong útmutató</h3>
+            <button class="bp-help-close" data-bp="close-overlay" title="Bezárás" aria-label="Bezárás">${icon('x')}</button>
+            <h3 class="bp-draw-title">Sörpong útmutató</h3>
 
-            <h4>👥 1. Játékosok</h4>
+            <h4>1. Játékosok</h4>
             <p>Először add hozzá a játékosokat a <b>Játékosok</b> fülön. Emoji avatart kapnak – az avatarra kattintva újat sorsolhatsz.</p>
 
-            <h4>🎯 2. Új meccs</h4>
-            <p>Állítsd be a poharak számát (<b>1–20</b>, gyorsgombokkal vagy a −/+ léptetővel), jelöld ki, kik játszanak, majd nyomd meg a <b>🎲 Csapatok kisorsolása</b> gombot. A fénycsík végigfut a neveken, és kisorsolja a két csapatot. A végén <b>saját csapatnevet</b> is beírhattok (vagy 🎲 új véletlen név).</p>
+            <h4>2. Új meccs</h4>
+            <p>Állítsd be a poharak számát (<b>1–20</b>, gyorsgombokkal vagy a −/+ léptetővel), jelöld ki, kik játszanak, majd nyomd meg a <b>Csapatok kisorsolása</b> gombot. A fénycsík végigfut a neveken, és kisorsolja a két csapatot. A végén <b>saját csapatnevet</b> is beírhattok (vagy új véletlen név).</p>
 
-            <h4>🏓 3. A meccs</h4>
+            <h4>3. A meccs</h4>
             <ul>
                 <li>Csak a <b>kezdő dobót</b> kell kiválasztani – utána a sorrend automatikus: mindig az ellenfél jön, csapaton belül felváltva dobtok. Bármikor átválaszthatsz másik játékosra.</li>
-                <li><b>Találat:</b> kattints az ellenfél eltalált poharára. 🍺</li>
-                <li><b>✌️ Pattintott:</b> kapcsold be dobás előtt – a pattintott találat 2 poharat ér!</li>
-                <li><b>❌ Mellé:</b> ha nem talált. <b>↩️ Vissza:</b> az utolsó dobás visszavonása.</li>
-                <li><b>⛶ Teljes képernyő:</b> csak a játék látszik, semmi más.</li>
-                <li>Az nyer, aki előbb kilövi az ellenfél összes poharát. 🏆</li>
+                <li><b>Találat:</b> kattints az ellenfél eltalált poharára.</li>
+                <li><b>Pattintott:</b> kapcsold be dobás előtt – a pattintott találat 2 poharat ér!</li>
+                <li><b>Mellé:</b> ha nem talált. <b>Vissza:</b> az utolsó dobás visszavonása.</li>
+                <li><b>Teljes képernyő:</b> csak a játék látszik, semmi más.</li>
+                <li>Az nyer, aki előbb kilövi az ellenfél összes poharát.</li>
             </ul>
 
-            <h4>🏆 4. Bajnokság</h4>
-            <p>Válassz <b>egyéni</b> vagy <b>csapat</b> módot (a csapatokat a gép sorsolja), és <b>kieséses ágrajzot</b> vagy <b>körmérkőzést</b>. A meccseket az ágrajzból / a fordulókból indítod a ▶️ gombbal, az eredmény magától kerül vissza.</p>
+            <h4>4. Bajnokság</h4>
+            <p>Válassz <b>egyéni</b> vagy <b>csapat</b> módot (a csapatokat a gép sorsolja), és <b>kieséses ágrajzot</b> vagy <b>körmérkőzést</b>. A meccseket az ágrajzból / a fordulókból indítod a Lejátszás gombbal, az eredmény magától kerül vissza.</p>
 
-            <h4>🥇 5. Toplista és statisztika</h4>
-            <p>Minden meccs után részletes statisztika készül (MVP, pontosság, sorozatok, grafikon), és épül az <b>egyéni</b> és <b>csapat toplista</b>. Mindezt csak te látod, a saját profilodon. 🔒</p>
+            <h4>5. Toplista és statisztika</h4>
+            <p>Minden meccs után részletes statisztika készül (MVP, pontosság, sorozatok, grafikon), és épül az <b>egyéni</b> és <b>csapat toplista</b>. Mindezt csak te látod, a saját profilodon.</p>
 
-            <h4>📶 Offline</h4>
+            <h4>Offline</h4>
             <p>Nincs net? Nem gond – a mentések sorba állnak, és automatikusan szinkronizálódnak, amint visszajön a kapcsolat.</p>
 
             <div class="bp-draw-actions">
-                <button class="bp-btn bp-btn-primary" data-bp="close-overlay">Értem! 👍</button>
+                <button class="bp-btn bp-btn-primary" data-bp="close-overlay">Értem!</button>
             </div>
         </div>
     `;
@@ -2145,7 +2145,7 @@ function showHelpOverlay() {
     requestAnimationFrame(() => ov.classList.add('show'));
 }
 
-// ---------- TELJES KÉPERNYŐS JÁTÉK (⛶) ----------
+// ---------- TELJES KÉPERNYŐS JÁTÉK ----------
 
 function toggleGameFullscreen() {
     if (BP.fullscreen) { exitGameFullscreen(); return; }
@@ -2254,7 +2254,7 @@ function handleAction(btn, e) {
             break;
         }
         case 'draw-teams':
-            if (BP.game && BP.game.winner == null) { bpToast('Már fut egy meccs! ⏳', 'error'); setView('game'); return; }
+            if (BP.game && BP.game.winner == null) { bpToast('Már fut egy meccs!', 'error'); setView('game'); return; }
             drawTeams();
             break;
         case 'redraw': drawTeams(); break;
@@ -2287,9 +2287,9 @@ function handleAction(btn, e) {
             btn.classList.toggle('active', BP.bounceMode);
             break;
         case 'cup': {
-            if (!BP.thrower) { bpToast('Előbb válaszd ki, ki dob! 👆', 'error'); return; }
+            if (!BP.thrower) { bpToast('Előbb válaszd ki, ki dob!', 'error'); return; }
             const team = Number(btn.dataset.team);
-            if (team === BP.thrower.team) { bpToast('A saját poharadba ne dobj! 😅', 'error'); return; }
+            if (team === BP.thrower.team) { bpToast('A saját poharadba ne dobj!', 'error'); return; }
             const idx = Number(btn.dataset.idx);
             const result = BP.bounceMode ? 'bounce' : 'hit';
             BP.bounceMode = false;
@@ -2297,7 +2297,7 @@ function handleAction(btn, e) {
             break;
         }
         case 'throw-miss': {
-            if (!BP.thrower) { bpToast('Előbb válaszd ki, ki dob! 👆', 'error'); return; }
+            if (!BP.thrower) { bpToast('Előbb válaszd ki, ki dob!', 'error'); return; }
             recordThrow('miss', 1 - BP.thrower.team, null);
             break;
         }
