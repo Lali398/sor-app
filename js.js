@@ -1,9009 +1,4988 @@
-document.addEventListener('DOMContentLoaded', function() {
+/* ============================================================
+   SÖRAPP – fő alkalmazáslogika
+   Felépítés: segédfüggvények → alap UI → belépés → nézetek →
+   adatok → listák → statisztika → visszatekintő → modalok →
+   közösségi funkciók → beállítások → admin → indítás
+   ============================================================ */
+document.addEventListener('DOMContentLoaded', () => {
+    'use strict';
 
-    // Service Worker regisztrálása a PWA-hoz
-if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js')
-            .then((registration) => {
-                console.log('Service Worker sikeresen regisztrálva! Scope:', registration.scope);
-            })
-            .catch((error) => {
-                console.error('Service Worker regisztráció sikertelen:', error);
-            });
-    });
-}
+    // ============================================================
+    // SEGÉDFÜGGVÉNYEK
+    // ============================================================
 
+    const $ = (id) => document.getElementById(id);
 
-    function escapeHtml(text) {
-    if (!text) return text;
-    return String(text)
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#039;");
-}
+    const HTML_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+    const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => HTML_ENTITIES[char]);
 
-    // Illeszd be a js.js fájl elejére, az escapeHtml függvény után:
+    // Szöveg biztonságos átadása inline onclick="fn(...)" attribútumban (az aposztróf sem töri el)
+    const toJsArg = (value) => escapeHtml(JSON.stringify(String(value ?? '')));
 
-/**
- * Biztonságosan beállít szöveget egy elembe XSS védelem mellett
- * @param {string} elementId - A cél elem ID-ja
- * @param {string} text - A beállítandó szöveg
- * @param {boolean} allowLineBreaks - Engedélyezi-e a sortöréseket (<br> tag-ekkel)
- */
-function setSafeText(elementId, text, allowLineBreaks = false) {
-    const element = document.getElementById(elementId);
-    if (!element) {
-        console.warn(`Element not found: ${elementId}`);
-        return;
+    // A táblázatból tizedesvesszős szám is érkezhet ("7,5")
+    const toNumber = (value) => parseFloat(String(value ?? '').replace(',', '.')) || 0;
+    const sumBy = (items, getValue) => items.reduce((sum, item) => sum + getValue(item), 0);
+    const averageOf = (items) => (items.length ? sumBy(items, (item) => toNumber(item.avg)) / items.length : 0);
+    const itemName = (item) => item.beerName || item.drinkName;
+    const itemAbv = (item) => toNumber(item.beerPercentage || item.drinkPercentage);
+    const formatDate = (date, fallback) => (date ? new Date(date).toLocaleDateString('hu-HU') : fallback);
+    // Szám magyarosan, tizedesvesszővel; digits nélkül annyi jeggyel, ahogy rögzítették
+    const formatNumber = (value, digits) =>
+        String(digits === undefined ? (value ?? 0) : toNumber(value).toFixed(digits)).replace('.', ',');
+    const capitalize = (word) => word[0].toUpperCase() + word.slice(1);
+    const pad2 = (number) => String(number).padStart(2, '0');
+
+    function countBy(items, getKey) {
+        const counts = {};
+        items.forEach((item) => {
+            const key = getKey(item);
+            counts[key] = (counts[key] || 0) + 1;
+        });
+        return counts;
     }
-    
-    if (!text) {
-        element.textContent = '';
-        return;
-    }
-    
-    if (allowLineBreaks) {
-        // Sortörések megengedése, de minden más escape-elve
-        const escapedText = escapeHtml(text);
-        const withBreaks = escapedText.replace(/\n/g, '<br>');
-        element.innerHTML = withBreaks;
-    } else {
-        // Tiszta szöveg, teljes védelem
-        element.textContent = text;
-    }
-}
 
-    // === 18+ KORHATÁR ELLENŐRZÉS ===
-    function checkAgeVerification() {
-        // Megnézzük, hogy a felhasználó igazolta-e már korábban
-        const isVerified = localStorage.getItem('ageVerified') === 'true';
-        
-        if (!isVerified) {
-            const ageModal = document.getElementById('ageVerificationModal');
-            if (ageModal) {
-                // Megjelenítjük a modalt
-                ageModal.classList.add('active');
-                // Letiltjuk a görgetést, hogy ne lásson semmit mögötte
-                document.body.style.overflow = 'hidden';
+    // [kulcs, darab] párok csökkenő sorrendben
+    const rankedCounts = (items, getKey) => Object.entries(countBy(items, getKey)).sort((a, b) => b[1] - a[1]);
+
+    // Dátum biztonságos konvertálása ("2023-10-10 12:00:00" és "2023. 10. 10." is érkezhet)
+    function parseBeerDate(value) {
+        if (!value) return null;
+        for (const candidate of [String(value).replace(' ', 'T'), value]) {
+            const date = new Date(candidate);
+            if (!isNaN(date.getTime())) return date;
+        }
+        return null;
+    }
+
+    // Az év hányadik hete (heti bontású grafikonokhoz)
+    function weekOfYear(date) {
+        const jan1 = new Date(date.getFullYear(), 0, 1);
+        return Math.ceil(((date - jan1) / 86400000 + jan1.getDay() + 1) / 7);
+    }
+
+    // --- Bejelentkezett felhasználó (localStorage) ---
+    function getUserData() {
+        try {
+            return JSON.parse(localStorage.getItem('userData'));
+        } catch {
+            return null;
+        }
+    }
+    const setUserData = (data) => localStorage.setItem('userData', JSON.stringify(data));
+    function patchUserData(changes) {
+        const userData = getUserData();
+        if (userData) setUserData({ ...userData, ...changes });
+    }
+
+    // --- Szerverhívás: minden kérés ezen az egy helyen megy át ---
+    async function api(action, payload = {}, { auth = true } = {}) {
+        const headers = { 'Content-Type': 'application/json' };
+        if (auth) headers.Authorization = `Bearer ${localStorage.getItem('userToken')}`;
+
+        const response = await fetch('/api/sheet', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ action, ...payload })
+        });
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            throw Object.assign(new Error(body.error || ''), { status: response.status, details: body });
+        }
+        return response.json();
+    }
+
+    // Hiba kiírása; lejárt munkamenetnél kiléptet
+    function handleApiError(error, fallbackMessage) {
+        console.error(fallbackMessage, error);
+        if (error.status === 401) {
+            showError('A munkameneted lejárt, kérlek jelentkezz be újra.');
+            setTimeout(switchToGuestView, 2000);
+            return;
+        }
+        showError(error.message || fallbackMessage);
+    }
+
+    // --- Értesítések ---
+    const TOAST_ICONS = { success: 'check', error: 'warn', info: 'beer' };
+
+    function showToast(content, { type = 'info', duration = 3500 } = {}) {
+        const toast = document.createElement('div');
+        toast.className = `toast ${type}`;
+        toast.innerHTML = content;
+        $('toasts').appendChild(toast);
+
+        setTimeout(() => {
+            toast.classList.add('hiding');
+            setTimeout(() => toast.remove(), 300);
+        }, duration);
+        return toast;
+    }
+    window.showToast = (message, { type = 'info' } = {}) => showNotification(message, type); // az offline.js is ezt használja
+    function showNotification(message, type = 'info') {
+        showToast(`${SorUi.icon(TOAST_ICONS[type])}<span>${escapeHtml(message)}</span>`, { type });
+    }
+    const showError = (message) => showNotification(message, 'error');
+    const showSuccess = (message) => showNotification(message, 'success');
+
+    // --- Gombok töltés közbeni állapota ---
+    function setLoading(button, isLoading) {
+        button.classList.toggle('loading', isLoading);
+        button.disabled = isLoading;
+    }
+
+    // Átírja a gomb feliratát, és visszaad egy függvényt, ami mindent visszaállít
+    function showBusy(button, busyText) {
+        const label = button.querySelector('.btn-text');
+        const originalText = label?.textContent;
+        setLoading(button, true);
+        if (label) {
+            label.textContent = busyText;
+            label.classList.add('loading-dots');
+        }
+        return () => {
+            setLoading(button, false);
+            if (label) {
+                label.textContent = originalText;
+                label.classList.remove('loading-dots');
             }
-        }
+        };
     }
 
-    // Globális függvény, hogy a HTML gombok elérjék
-    window.verifyAge = function(isOver18) {
-        if (isOver18) {
-            // Ha elmúlt 18 -> Elmentjük és bezárjuk
-            localStorage.setItem('ageVerified', 'true');
-            syncSettingsToCloud();
-            const ageModal = document.getElementById('ageVerificationModal');
-            
-            // Animációval tüntetjük el
-            ageModal.style.opacity = '0';
-            setTimeout(() => {
-                ageModal.classList.remove('active');
-                ageModal.style.opacity = ''; // Reset
-                document.body.style.overflow = 'auto'; // Görgetés visszaállítása
-            }, 500);
-            
-            showSuccess("Jó szórakozást! Fogyassz felelősséggel! 🍺");
-        } else {
-            // Ha nem múlt el 18 -> Átirányítás
-            window.location.href = "https://www.google.com";
-        }
+    // --- Modalok ---
+    function openModal(id, lockScroll = true) {
+        const modal = $(id);
+        if (!modal) return;
+        modal.classList.add('active');
+        const content = modal.querySelector('.modal-content');
+        content.scrollTop = 0;
+        content.tabIndex = -1;
+        content.focus({ preventScroll: true }); // billentyűzettel és képernyőolvasóval innen lehet továbblépni
+        if (lockScroll) document.body.style.overflow = 'hidden';
     }
 
-    // Azonnali ellenőrzés indítása
-    checkAgeVerification();
-
-    if (!localStorage.getItem('cookieConsentSeen')) {
-        const toast = document.getElementById('cookieToast');
-        if (toast) {
-            setTimeout(() => {
-                toast.style.display = 'block';
-            }, 1000);
-        }
+    function closeModal(id) {
+        $(id)?.classList.remove('active');
+        document.body.style.overflow = '';
     }
 
-    if (typeof Chart !== 'undefined') {
-        Chart.defaults.color = '#e0e0e0';
-        Chart.defaults.borderColor = 'rgba(255, 255, 255, 0.2)';
-    }
+    const closeOnBackdropClick = (id, close) =>
+        $(id)?.addEventListener('click', (e) => {
+            if (e.target === e.currentTarget) close();
+        });
 
-    // === JELSZÓ MEGJELENÍTŐ FUNKCIÓ (Globális) ===
-    window.togglePasswordVisibility = function(iconElement) {
-        // Megkeressük az adott input csoportban lévő inputot
-        // Az 'iconElement' itt maga a szem ikon (this)
-        const group = iconElement.closest('.input-group');
-        const input = group.querySelector('input');
-        
-        if (input.type === 'password') {
-            input.type = 'text';
-            input.classList.add('password-visible');
-            iconElement.textContent = '🙈'; // Csukott szem
-        } else {
-            input.type = 'password';
-            input.classList.remove('password-visible');
-            iconElement.textContent = '👁️'; // Nyitott szem
-        }
+    // A gomb csak akkor aktív, ha a mezőbe a megerősítő szót írták
+    function requireTypedConfirmation(input, button, isConfirmed) {
+        const update = () => {
+            button.disabled = !isConfirmed(input.value);
+        };
+        input.value = '';
+        input.oninput = update;
+        update();
+    }
+    const isDeleteConfirmed = (value) => value === 'TÖRLÉS';
+
+    const fireConfetti = (options) => {
+        if (typeof confetti === 'function') confetti(options);
     };
-    
-    // --- NÉZETEK ÉS ELEMEK ---
-    // --- KURZOR ELEMEK ÉS LOGIKA ---
-    const beerCursor = document.getElementById('beerCursor');
 
-    // 1. Kurzor mozgatása + Scroll effekt változók
-    let currentScrollRotate = -15; // Alap dőlés
+    // ============================================================
+    // ALAP UI: SERVICE WORKER, KORHATÁR, SÜTIK, KURZOR, GÖRGETÉS
+    // ============================================================
 
-    function updateCursorPosition(x, y) {
-        if (!document.body.classList.contains('custom-cursor-active')) return;
-        
-        // Itt kombináljuk a pozíciót a görgetésből számolt dőléssel
-        // Fontos: a 'translate' és 'rotate' sorrendje számít!
-        beerCursor.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) rotate(${currentScrollRotate}deg)`;
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker
+                .register('/sw.js')
+                .catch((error) => console.error('Service Worker regisztráció sikertelen:', error));
+        });
     }
 
-    // Egérmozgás figyelése
+    if (localStorage.getItem('ageVerified') !== 'true') openModal('ageVerificationModal');
+
+    window.verifyAge = function (isOver18) {
+        if (!isOver18) {
+            window.location.href = 'https://www.google.com';
+            return;
+        }
+        localStorage.setItem('ageVerified', 'true');
+        const modal = $('ageVerificationModal');
+        modal.style.opacity = '0';
+        setTimeout(() => {
+            closeModal('ageVerificationModal');
+            modal.style.opacity = '';
+        }, 500);
+        showSuccess('Jó szórakozást! Fogyassz felelősséggel!');
+    };
+
+    const cookieToast = $('cookieToast');
+    if (cookieToast && !localStorage.getItem('cookieConsentSeen')) {
+        setTimeout(() => (cookieToast.style.display = 'block'), 1000);
+    }
+
+    window.acceptCookies = function () {
+        localStorage.setItem('cookieConsentSeen', 'true');
+        if (!cookieToast) return;
+        cookieToast.style.opacity = '0';
+        setTimeout(() => (cookieToast.style.display = 'none'), 500);
+    };
+
+    window.togglePasswordVisibility = function (button) {
+        const input = button.closest('.input-group').querySelector('input');
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        button.innerHTML = SorUi.icon(show ? 'eye-off' : 'eye');
+        button.setAttribute('aria-label', show ? 'Jelszó elrejtése' : 'Jelszó mutatása');
+    };
+
+    // --- Söröskorsó kurzor ---
+    const beerCursor = $('beerCursor');
+    const cursor = { x: 0, y: 0, tilt: -15, framePending: false };
+    const CLICKABLE_SELECTOR =
+        'button, a, input, select, textarea, label, canvas, .suggestion-item, .sortable, .avatar';
+
+    const isCursorActive = () => document.body.classList.contains('custom-cursor-active');
+    const isHoveringClickable = () => document.body.classList.contains('hovering-clickable');
+
+    function drawCursor(pose = isHoveringClickable() ? 'rotate(-35deg) scale(1.2)' : `rotate(${cursor.tilt}deg)`) {
+        beerCursor.style.transform = `translate(${cursor.x}px, ${cursor.y}px) translate(-50%, -50%) ${pose}`;
+    }
+
     document.addEventListener('mousemove', (e) => {
-    if (!document.body.classList.contains('custom-cursor-active')) return;
-    
-    // Csak az első mozdulatnál jelenjen meg, ha eddig rejtve volt
-    if (beerCursor.style.display === 'none' || beerCursor.style.opacity === '0') {
-        beerCursor.style.display = 'block';
+        cursor.x = e.clientX;
+        cursor.y = e.clientY;
+        if (cursor.framePending || !isCursorActive()) return;
+        cursor.framePending = true;
+        requestAnimationFrame(() => {
+            cursor.framePending = false;
+            drawCursor();
+        });
+    });
+
+    document.addEventListener('mouseover', (e) => {
+        if (!isCursorActive()) return;
+        document.body.classList.toggle('hovering-clickable', Boolean(e.target.closest(CLICKABLE_SELECTOR)));
+        drawCursor();
+    });
+
+    document.addEventListener('click', (e) => {
+        if (!isCursorActive()) return;
+        createBeerBubbles(e.clientX, e.clientY);
+        if (!isHoveringClickable()) {
+            drawCursor('rotate(-90deg) scale(0.9)'); // koccintás
+            setTimeout(drawCursor, 150);
+        }
+    });
+
+    const BUBBLE_COLORS = ['rgba(255, 255, 255, 0.8)', 'rgba(255, 198, 0, 0.6)', 'rgba(255, 255, 255, 0.5)'];
+
+    function createBeerBubbles(x, y) {
+        for (let i = 0; i < 8; i++) {
+            const size = 5 + Math.random() * 10;
+            const bubble = document.createElement('div');
+            bubble.className = 'beer-bubble';
+            bubble.style.cssText = `
+                left: ${x}px; top: ${y}px; width: ${size}px; height: ${size}px;
+                --tx: ${(Math.random() - 0.5) * 100}px; --ty: ${-(50 + Math.random() * 100)}px;
+                background-color: ${BUBBLE_COLORS[Math.floor(Math.random() * BUBBLE_COLORS.length)]};`;
+            document.body.appendChild(bubble);
+            setTimeout(() => bubble.remove(), 600);
+        }
     }
 
-    requestAnimationFrame(() => {
-        // x és y pozíció frissítése
-        updateCursorPosition(e.clientX, e.clientY);
+    // --- Görgetés: lefelé haladva egyre jobban dől a korsó (képkockánként legfeljebb egyszer) ---
+    let scrollFramePending = false;
+
+    function applyScrollEffects() {
+        scrollFramePending = false;
+        if (!isCursorActive()) return;
+        const scrollable = document.body.scrollHeight - window.innerHeight;
+        const progress = scrollable > 0 ? Math.min(Math.max(window.scrollY / scrollable, 0), 1) : 0;
+        cursor.tilt = -15 - progress * 55; // -15° fentről, -70° az oldal alján
+        drawCursor();
+    }
+
+    window.addEventListener(
+        'scroll',
+        () => {
+            if (scrollFramePending) return;
+            scrollFramePending = true;
+            requestAnimationFrame(applyScrollEffects);
+        },
+        { passive: true }
+    );
+
+    // --- Internetkapcsolat ---
+    window.addEventListener('offline', () => {
+        showError('Megszakadt az internet. Az app a mentett adatokkal működik tovább.');
+        document.documentElement.style.filter = 'grayscale(0.5)';
     });
-});
-
-    // 2. GÖRGETÉS EFFEKT (IVÁS / DŐLÉS)
-    window.addEventListener('scroll', () => {
-        if (!document.body.classList.contains('custom-cursor-active')) return;
-
-        const scrollTop = window.scrollY;
-        const docHeight = document.body.scrollHeight - window.innerHeight;
-        
-        // --- JAVÍTÁS: NaN (Not a Number) elkerülése ---
-        // Ha teljes képernyőn vagyunk, a docHeight lehet 0, ami osztásnál hibát okoz.
-        let scrollPercent = 0;
-        if (docHeight > 0) {
-            scrollPercent = scrollTop / docHeight;
-        }
-
-        // Biztonsági korlát (0 és 1 között tartjuk)
-        scrollPercent = Math.min(Math.max(scrollPercent, 0), 1);
-
-        const startAngle = -15;
-        const endAngle = -70; 
-        
-        currentScrollRotate = startAngle + (scrollPercent * (endAngle - startAngle));
-
-        if (window.mouseX !== undefined) {
-            updateCursorPosition(window.mouseX, window.mouseY);
-        }
-    });
-
-    // 3. Intelligens váltás figyelése (Hover effekt)
-    document.addEventListener('mouseover', (e) => {
-        if (!document.body.classList.contains('custom-cursor-active')) return;
-
-        const target = e.target;
-        const isClickable = target.closest(`
-            button, a, input, select, textarea, label,
-            .auth-btn, .admin-btn, .header-btn, .stat-tab-btn, 
-            .recap-btn, .suggestion-item, .switch-auth, 
-            .clear-search, .modal-close, .kpi-card, .chart-container
-        `);
-
-        if (isClickable) {
-            document.body.classList.add('hovering-clickable');
-            // Ha gomb felett vagyunk, kicsit "koccintósra" állítjuk
-            beerCursor.style.transform = `translate(${window.mouseX}px, ${window.mouseY}px) translate(-50%, -50%) rotate(-35deg) scale(1.2)`;
-        } else {
-            document.body.classList.remove('hovering-clickable');
-            // Visszaállunk a görgetés szerinti szögre
-            if (window.mouseX) updateCursorPosition(window.mouseX, window.mouseY);
-        }
+    window.addEventListener('online', () => {
+        showSuccess('Újra online vagy!');
+        document.documentElement.style.filter = '';
+        if (userView.style.display !== 'none') loadUserData();
     });
 
-    // 4. Kattintás effekt
-    document.addEventListener('click', (e) => {
-        if (!document.body.classList.contains('custom-cursor-active')) return;
+    function requireOnline() {
+        if (navigator.onLine) return true;
+        showError('Nincs internetkapcsolat! Kérlek csatlakozz a hálózatra a mentéshez.');
+        return false;
+    }
 
-        createBeerBubbles(e.clientX, e.clientY);
-        
-        // Pici animáció kattintáskor
-        if (!document.body.classList.contains('hovering-clickable')) {
-            // Pillanatnyi "koccintás"
-            beerCursor.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%) rotate(-90deg) scale(0.9)`;
-            
-            setTimeout(() => {
-                // Visszatérés a görgetés szerinti állapothoz
-                updateCursorPosition(e.clientX, e.clientY);
-            }, 150);
-        }
-    });
-    
-    const adminView = document.getElementById('adminView');
-    const guestView = document.getElementById('guestView');
-    const userView = document.getElementById('userView')
-    const adminForm = document.getElementById('adminForm');
-    const liveSearchInput = document.getElementById('liveSearchInput');
-    const searchSuggestions = document.getElementById('searchSuggestions');
-    const searchResultsInfo = document.getElementById('searchResultsInfo');
-    const clearSearch = document.getElementById('clearSearch');
-    const beerTableBody = document.getElementById('beerTableBody');
-    const loginForm = document.getElementById('loginForm');
-    const registerForm = document.getElementById('registerForm');
-    const userLogoutBtn = document.getElementById('userLogoutBtn');
-    const addBeerForm = document.getElementById('addBeerForm');
-    const addDrinkForm = document.getElementById('addDrinkForm');
-    const userDrinkTableBody = document.getElementById('userDrinkTableBody');
-    const userBeerTableBody = document.getElementById('userBeerTableBody');
-    const userWelcomeMessage = document.getElementById('userWelcomeMessage');
-    const changePasswordForm = document.getElementById('changePasswordForm');
-    const deleteUserBtn = document.getElementById('deleteUserBtn');
-    const recapControls = document.getElementById('recapControls');
-    const recapResultsContainer = document.getElementById('recapResultsContainer');
-    const user2FAToggle = document.getElementById('user2FAToggle');
-    const setup2FAModal = document.getElementById('setup2FAModal');
-    const login2FAModal = document.getElementById('login2FAModal');
-    const editBeerModal = document.getElementById('editBeerModal');
-    const editBeerForm = document.getElementById('editBeerForm');
-    const editDrinkModal = document.getElementById('editDrinkModal');
-    const editDrinkForm = document.getElementById('editDrinkForm');
-    
-    
-    // STATISZTIKA ELEMEK
-    const statsView = document.getElementById('statsView');
-    const statTabButtons = document.getElementById('statTabButtons');
-    const statPanes = document.querySelectorAll('.stat-pane');
-    
-    const loginCard = document.getElementById('loginCard'), registerCard = document.getElementById('registerCard'), switchAuthLinks = document.querySelectorAll('.switch-auth'), adminBtn = document.getElementById('adminBtn'), adminModal = document.getElementById('adminModal'), modalClose = document.getElementById('modalClose'), logoutBtn = document.getElementById('logoutBtn'), refreshBtn = document.getElementById('refreshBtn');
+    // ============================================================
+    // ÁLLAPOT
+    // ============================================================
 
-    // ---(globális) ÁLLAPOT ---
-    
-    let beersData = [];
-    let currentAdminRecapView = 'common';
-    let usersData = [];
+    const adminView = $('adminView');
+    const guestView = $('guestView');
+    const userView = $('userView');
+    const loginCard = $('loginCard');
+    const registerCard = $('registerCard');
+
+    let beersData = []; // admin: összes sör
+    let usersData = []; // admin: összes felhasználó
     let filteredBeers = [];
-    let selectedSuggestionIndex = -1;
-    let charts = {};
     let currentUserBeers = [];
+    let currentUserDrinks = [];
     let currentConsMap = {}; // { beerId: { count, totalDl } }
     let currentConsEntries = [];
-    let currentUserDrinks = [];
-    let currentRecapScope = 'beer';
-    let currentRecapPeriod = null;
-    let temp2FASecret = ''; // Ideiglenes tároló a setup közben
-    let tempLoginEmail = ''; // Ideiglenes tároló login közben
+    let allRecommendationsData = [];
 
-    // ======================================================
-    // === FŐ FUNKCIÓK (SZERVER KOMMUNIKÁCIÓ) ===
-    // ======================================================
+    // ============================================================
+    // BELÉPÉS, REGISZTRÁCIÓ, FIÓK
+    // ============================================================
+
+    let tempLoginEmail = ''; // a 2FA belépés két lépése között
+
+    // Közös lezárás minden belépési módhoz (jelszó, 2FA, Google)
+    function completeLogin({ token, user }) {
+        localStorage.setItem('userToken', token);
+        setUserData(user);
+        if (user.settings && Object.keys(user.settings).length > 0) {
+            applyCloudSettings(user.settings, user.email);
+        } else {
+            syncSettingsToCloud(); // még nincs felhőbeli beállítás
+        }
+    }
 
     async function handleAdminLogin(e) {
         e.preventDefault();
-        
-        // A jelszó mező értékét használjuk PIN kódként
-        const pinInput = document.getElementById('adminPassword').value;
-        const submitBtn = adminForm.querySelector('.auth-btn');
-
-        // Opcionális: kliens oldali ellenőrzés, hogy 6 számjegy-e
-        if (pinInput.length < 4) {
+        const pinInput = $('adminPassword');
+        if (pinInput.value.length < 4) {
             showError('A PIN kód túl rövid!');
             return;
         }
 
+        const submitBtn = e.target.querySelector('.auth-btn');
         setLoading(submitBtn, true);
         try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                // Itt küldjük el a PIN-t a backendnek
-                body: JSON.stringify({ action: 'GET_DATA', pin: pinInput })
-            });
-            
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || `Hiba: ${response.status}`);
-            
-            // Adatok mentése
+            const result = await api('GET_DATA', { pin: pinInput.value }, { auth: false });
             beersData = result.beers || [];
             usersData = result.users || [];
-            filteredBeers = [...beersData]; 
-            
+
             if (result.adminToken) {
-                console.log("Admin token sikeresen mentve!");
                 localStorage.setItem('userToken', result.adminToken);
-                syncSettingsToCloud();
-                localStorage.setItem('userData', JSON.stringify({ 
-                    name: 'Adminisztrátor', 
-                    email: 'admin@sortablazat.hu', 
-                    isAdmin: true 
-                }));
-            } 
-            
-            showSuccess('Sikeres Admin belépés! 🔓');
-            
-            // Töröljük a mezőt biztonsági okból
-            document.getElementById('adminPassword').value = '';
-
+                setUserData({ name: 'Adminisztrátor', email: 'admin@sortablazat.hu', isAdmin: true });
+            }
+            pinInput.value = '';
+            showSuccess('Sikeres admin belépés!');
             setTimeout(() => {
-                closeAdminModal();
-                switchToAdminView();
-            }, 1000);
-
+                closeModal('adminModal');
+                SorUi.wipe(switchToAdminView);
+            }, 600);
         } catch (error) {
-            console.error("Bejelentkezési hiba:", error);
             showError(error.message || 'Hibás PIN kód!');
-            // Hibánál rezegjen a mező (opcionális vizuális effekt)
-            const input = document.getElementById('adminPassword');
-            input.style.borderColor = '#ff4444';
-            setTimeout(() => input.style.borderColor = '', 500);
+            pinInput.style.borderColor = 'var(--danger)';
+            setTimeout(() => (pinInput.style.borderColor = ''), 500);
         } finally {
             setLoading(submitBtn, false);
-        }
-    }
-    
-    // ======================================================
-    // === VENDÉG FELHASZNÁLÓ FUNKCIÓK ===
-    // ======================================================
-
-    async function handleAddBeer(e) {
-        if (!navigator.onLine) {
-    showError("Nincs internetkapcsolat! Kérlek csatlakozz a hálózatra a mentéshez.");
-    return;
-}
-    e.preventDefault();
-    const beerName = document.getElementById('beerName').value;
-    const type = document.getElementById('beerType').value;
-    const location = document.getElementById('beerLocation').value;
-    const beerPercentage = document.getElementById('beerPercentage').value;
-    const look = document.getElementById('beerLook').value;
-    const smell = document.getElementById('beerSmell').value;
-    const taste = document.getElementById('beerTaste').value;
-    const notes = document.getElementById('beerNotes').value;
-    const submitBtn = addBeerForm.querySelector('.auth-btn');
-    const btnTextSpan = submitBtn.querySelector('.btn-text');
-    const originalText = btnTextSpan.innerText;
-    
-    btnTextSpan.innerText = "Mentés folyamatban";
-    btnTextSpan.classList.add('loading-dots');
-
-    setLoading(submitBtn, true);
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'ADD_USER_BEER', beerName, type, location, beerPercentage, look, smell, taste, notes })
-        });
-        const result = await response.json();
-        if (!response.ok) {
-            if (response.status === 401) {
-                showError("A munkameneted lejárt, kérlek jelentkezz be újra.");
-                setTimeout(switchToGuestView, 2000);
-                return;
-            }
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        showSuccess('Sör sikeresen hozzáadva!');
-        addBeerForm.reset();
-        closeAddModal('beer');
-        loadUserData();
-        refreshUserData();
-    } catch (error) {
-        console.error("Hiba sör hozzáadásakor:", error);
-        showError(error.message || "Nem sikerült a sört hozzáadni.");
-    } finally {
-        setLoading(submitBtn, false);
-        if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-        }
-    }
-}
-
-    async function handleAddDrink(e) {
-        if (!navigator.onLine) {
-    showError("Nincs internetkapcsolat! Kérlek csatlakozz a hálózatra a mentéshez.");
-    return;
-}
-    e.preventDefault();
-    const drinkName = document.getElementById('drinkName').value;
-    const category = document.getElementById('drinkCategory').value;
-    const type = document.getElementById('drinkType').value;
-    const location = document.getElementById('drinkLocation').value;
-    const drinkPercentage = document.getElementById('drinkPercentage').value || 0;
-    const look = document.getElementById('drinkLook').value;
-    const smell = document.getElementById('drinkSmell').value;
-    const taste = document.getElementById('drinkTaste').value;
-    const notes = document.getElementById('drinkNotes').value;
-    const submitBtn = addDrinkForm.querySelector('.auth-btn');
-    const btnTextSpan = submitBtn.querySelector('.btn-text');
-    const originalText = btnTextSpan.innerText;
-    
-    btnTextSpan.innerText = "Mentés folyamatban";
-    btnTextSpan.classList.add('loading-dots');
-
-    setLoading(submitBtn, true);
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'ADD_USER_DRINK', 
-                drinkName, 
-                category, 
-                type, 
-                location, 
-                drinkPercentage, 
-                look, 
-                smell, 
-                taste, 
-                notes 
-            })
-        });
-        const result = await response.json();
-        if (!response.ok) {
-            if (response.status === 401) {
-                showError("A munkameneted lejárt, kérlek jelentkezz be újra.");
-                setTimeout(switchToGuestView, 2000);
-                return;
-            }
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        showSuccess('Ital sikeresen hozzáadva!');
-        addDrinkForm.reset();
-        closeAddModal('drink');
-        loadUserDrinks(); // Újratöltjük az italokat
-        refreshUserData();
-    } catch (error) {
-        console.error("Hiba ital hozzáadásakor:", error);
-        showError(error.message || "Nem sikerült az italt hozzáadni.");
-    } finally {
-        setLoading(submitBtn, false);
-        if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-        }
-    }
-}
-
-async function loadUserDrinks() {
-    if (!navigator.onLine) {
-        console.log("Offline mód: Adatok betöltése a helyi tárolóból (ha lenne offline DB)...");
-        return; 
-    }
-    const user = JSON.parse(localStorage.getItem('userData'));
-    if (!user) return;
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_USER_DRINKS' })
-        });
-        const drinks = await response.json();
-        
-        if (!response.ok) {
-            if (response.status !== 401) {
-                throw new Error(drinks.error || 'Szerverhiba');
-            }
-            return;
-        }
-        
-        // 1. Globális változó frissítése (Eredeti indexxel!)
-        currentUserDrinks = drinks.map((drink, index) => ({
-            ...drink,
-            originalIndex: index
-        }));
-
-        // --- ÚJ RÉSZ: ITALOK RENDEZÉSE ---
-        if (currentSort.drink.column && currentSort.drink.direction) {
-            sortAndRenderDrinks(currentSort.drink.column, currentSort.drink.dataType, currentSort.drink.direction);
-            
-            // Nyilak visszaállítása
-            setTimeout(() => {
-                const header = document.querySelector(`#user-drinks-content .sortable[data-sort="${currentSort.drink.column}"]`);
-                if (header) updateSortArrows('drink', header, currentSort.drink.direction);
-            }, 100);
-        } else {
-            renderUserDrinks(currentUserDrinks);
-        }
-        // ---------------------------------
-
-        updateUserDrinkStats(drinks);
-        
-        if (typeof checkAchievements === 'function') {
-            await checkAchievements();
-            renderAchievements();
-        }
-
-        if (typeof updateMyStatistics === 'function') {
-        updateMyStatistics();
-    }
-
-
-    } catch (error) {
-        console.error("Hiba az italok betöltésekor:", error);
-    }
-}
-
-
-
-    // === ÖTLET LÁDA FUNKCIÓK ===
-
-// 1. Ötlet beküldése
-async function handleIdeaSubmit(e) {
-    e.preventDefault();
-    const text = document.getElementById('ideaText').value;
-    const isAnon = document.getElementById('ideaAnonymous').checked;
-    const btn = e.target.querySelector('button');
-    const btnTextSpan = btn.querySelector('.btn-text');
-    const originalText = btnTextSpan ? btnTextSpan.innerText : "Küldés";
-    
-    if(btnTextSpan) {
-        btnTextSpan.innerText = "Küldés folyamatban";
-        btnTextSpan.classList.add('loading-dots');
-    }
-    
-    setLoading(btn, true);
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'SUBMIT_IDEA', 
-                ideaText: text, 
-                isAnonymous: isAnon 
-            })
-        });
-
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Hiba történt.");
-
-        showSuccess(result.message || "Ötlet sikeresen beküldve! Köszi! 💡");
-        document.getElementById('ideaText').value = ''; // Törlés
-        loadUserIdeas(); // Lista frissítése
-
-    } catch (error) {
-        showError(error.message);
-    } finally {
-        setLoading(btn, false);
-        if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-        }
-    }
-}
-
-// 3. ÖTLETEK BETÖLTÉSE (BADGE TÁMOGATÁSSAL + TÖRLÉS)
-async function loadUserIdeas() {
-    const hallContainer = document.getElementById('hallOfFameList');
-    const pendingContainer = document.getElementById('pendingIdeasList');
-    
-    // Spinner csak a pending részre, a Hall of Fame maradhat statikusabb
-    if(pendingContainer) pendingContainer.innerHTML = '<div class="recap-spinner"></div>';
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_ALL_IDEAS' })
-        });
-        const ideas = await response.json();
-        
-        if (!response.ok) throw new Error("Nem sikerült betölteni az ötleteket.");
-        
-        if(hallContainer) hallContainer.innerHTML = '';
-        if(pendingContainer) pendingContainer.innerHTML = '';
-
-        if(ideas.length === 0) {
-            if(pendingContainer) pendingContainer.innerHTML = '<p style="text-align:center; color:#aaa;">Még nincsenek ötletek. Légy te az első!</p>';
-            return;
-        }
-
-        // Aktuális felhasználó email-je az összehasonlításhoz
-        const userData = JSON.parse(localStorage.getItem('userData'));
-        const currentUserEmail = userData ? userData.email : null;
-
-        let hasFame = false;
-        let pendingIndex = 0; // Számláló a törölhető ötletekhez (indexelés miatt)
-
-        ideas.forEach(item => {
-            const isDone = (item.status === 'Megcsinálva');
-            const isOwner = item.isMine;
-            
-            const badgeHtml = item.badge 
-                    ? `<span class="fame-badge">${escapeHtml(item.badge)}</span>` 
-                    : '';
-
-            if (isDone) {
-                // --- DICSŐSÉGFAL (Itt nem szokás jelenteni, de ha akarod, ide is rakhatsz gombot) ---
-                hasFame = true;
-                const card = `
-                <div class="fame-card">
-                    <div class="fame-user">
-                        <span class="fame-avatar">👑</span>
-                        <span class="fame-name">
-                            ${escapeHtml(item.submitter)}
-                            ${badgeHtml}
-                        </span>
-                    </div>
-                    <div class="fame-idea">"${escapeHtml(item.idea)}"</div>
-                    <div class="fame-footer">
-                        Köszönjük az ötletet! • ${item.date}
-                    </div>
-                </div>`;
-                if(hallContainer) hallContainer.insertAdjacentHTML('beforeend', card);
-            } else {
-                // --- VÁRAKOZÓ LISTA ---
-                
-                // Törlés gomb (ha saját)
-                const deleteBtn = isOwner 
-                    ? `<button class="delete-idea-btn" onclick="deleteUserIdea(${pendingIndex})" title="Törlés">🗑️</button>`
-                    : '';
-
-                // Jelentés gomb (ha NEM saját)
-                const reportBtn = (!isOwner && currentUserEmail)
-                ? `<button class="report-idea-btn" onclick="openReportModal('Ötlet', ${item.index}, '${escapeHtml(item.idea)}')" title="Jelentés" style="background:none; border:none; cursor:pointer; font-size:1.2rem; margin-left:10px;">🚩</button>`
-                : '';
-
-                const voteActiveClass = item.hasVoted ? 'active' : '';
-                const card = `
-                <div class="pending-idea-card">
-                    <div class="vote-container">
-                        <button class="vote-btn ${voteActiveClass}" onclick="handleVote('idea', ${item.index}, this)">
-                            ▲
-                        </button>
-                        <span class="vote-count">${item.voteCount}</span>
-                    </div>
-
-                    <div class="pending-content">
-                        <h4>${escapeHtml(item.idea)}</h4>
-                        <p>
-                            Beküldte: ${escapeHtml(item.submitter)} ${badgeHtml} • ${item.date}
-                        </p>
-                    </div>
-                    <div class="pending-actions">
-                        <div class="pending-status">⏳ ${item.status}</div>
-                        ${reportBtn}
-                        ${deleteBtn}
-                    </div>
-                </div>`;
-                if(pendingContainer) pendingContainer.insertAdjacentHTML('beforeend', card);
-                
-                // Csak a nem kész ötleteket számláljuk az indexeléshez
-                pendingIndex++;
-            }
-        });
-        
-        if(!hasFame && hallContainer) {
-            hallContainer.innerHTML = '<p style="color:#aaa; font-style:italic;">Még üres a dicsőségfal. Küldj be egy jó ötletet!</p>';
-        }
-
-    } catch (error) {
-        console.error(error);
-        if(pendingContainer) pendingContainer.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
-    }
-}
-    
-// 3. Ötletek betöltése (Admin oldal)
-async function loadAllIdeasForAdmin() {
-    const tbody = document.getElementById('adminIdeasTableBody');
-    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Betöltés...</td></tr>';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_ALL_IDEAS' })
-        });
-
-        const ideas = await response.json();
-        tbody.innerHTML = '';
-
-        if(ideas.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" class="no-results">Nincsenek beküldött ötletek.</td></tr>';
-            return;
-        }
-
-        ideas.forEach(item => {
-            const isDone = (item.status === 'Megcsinálva');
-            const statusClass = isDone ? 'status-done' : 'status-waiting';
-            
-            // Gomb: Ha már kész, ne legyen gomb, vagy legyen inaktív
-            const actionBtn = isDone 
-                ? '✅ Kész' 
-                : `<button class="mark-done-btn" onclick="markIdeaAsDone(${item.index})">🏁 Kész</button>`;
-
-            const row = `
-            <tr>
-                <td>${item.date}</td>
-                <td>${escapeHtml(item.submitter)} <br><small style="color:#aaa;">${item.email || ''}</small></td>
-                <td>${escapeHtml(item.idea)}</td>
-                <td><span class="status-badge ${statusClass}">${item.status}</span></td>
-                <td>${actionBtn}</td>
-            </tr>`;
-            tbody.insertAdjacentHTML('beforeend', row);
-        });
-
-    } catch (error) {
-        showError("Hiba az admin lista betöltésekor.");
-    }
-}
-
-// 4. Státusz frissítése (Admin művelet)
-async function markIdeaAsDone(index) {
-    if(!confirm("Biztosan megjelölöd ezt az ötletet 'Megcsinálva' státusszal? Ezzel kikerül a Dicsőségfalra!")) return;
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'UPDATE_IDEA_STATUS', 
-                index: index, 
-                newStatus: 'Megcsinálva' 
-            })
-        });
-
-        if(response.ok) {
-            showSuccess("Státusz frissítve! Irány a dicsőségfal! 🏆");
-            loadAllIdeasForAdmin(); // Táblázat újratöltése
-        } else {
-            showError("Hiba a mentéskor.");
-        }
-    } catch (error) {
-        showError("Hálózati hiba.");
-    }
-}
-    
-    async function handleGuestRegister(e) {
-        e.preventDefault();
-        const name = document.getElementById('registerName').value;
-        const email = document.getElementById('registerEmail').value;
-        const password = document.getElementById('registerPassword').value;
-        const passwordConfirm = document.getElementById('registerPasswordConfirm').value;
-        const termsAccepted = document.getElementById('registerTerms').checked;
-        const submitBtn = registerForm.querySelector('.auth-btn');
-
-        // --- ÚJ RÉSZ: Animáció beállítása ---
-        const btnTextSpan = submitBtn.querySelector('.btn-text');
-        const originalText = btnTextSpan.innerText; // "Regisztráció" elmentése
-        
-        // --- VALIDÁCIÓK  ---
-        if (password.length < 8) {
-            showError("A jelszónak legalább 8 karakter hosszúnak kell lennie!");
-            return;
-        }
-        if (!/\d/.test(password)) {
-            showError("A jelszónak tartalmaznia kell legalább egy számot!");
-            return;
-        }
-        if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password)) {
-            showError("A jelszónak tartalmaznia kell legalább egy speciális karaktert!");
-            return;
-        }
-        if (password !== passwordConfirm) {
-            showError("A két jelszó nem egyezik!");
-            return;
-        }
-        if (!termsAccepted) {
-            showError("A regisztrációhoz el kell fogadnod az Adatvédelmi Tájékoztatót!");
-            return;
-        }
-
-        // --- BEKÜLDÉS ---
-        setLoading(submitBtn, true);
-        
-        // Animáció indítása
-        btnTextSpan.innerText = "Regisztráció folyamatban"; 
-        btnTextSpan.classList.add('loading-dots');
-
-        try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'REGISTER_USER', name, email, password })
-            });
-            
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-
-            if (result.recoveryCode) {
-                registerCard.classList.remove('active');
-                document.getElementById('newRecoveryCodeDisplay').textContent = result.recoveryCode;
-                document.getElementById('recoveryCodeModal').classList.add('active');
-            } else {
-                showSuccess('Sikeres regisztráció!');
-                registerCard.classList.remove('active');
-                setTimeout(() => loginCard.classList.add('active'), 300);
-            }
-
-        } catch (error) {
-            console.error("Regisztrációs hiba:", error);
-            showError(error.message || 'A regisztráció sikertelen.');
-        } finally {
-            setLoading(submitBtn, false);
-            // Animáció leállítása és szöveg visszaállítása
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
         }
     }
 
     async function handleGuestLogin(e) {
-        if (!navigator.onLine) {
-    showError("Nincs internetkapcsolat! Kérlek csatlakozz a hálózatra a mentéshez.");
-    return;
-}
         e.preventDefault();
-        const email = document.getElementById('loginEmail').value;
-        const password = document.getElementById('loginPassword').value;
-        const submitBtn = loginForm.querySelector('.auth-btn');
-        
-        // --- ÚJ RÉSZ: Szöveg mentése és módosítása ---
-        const btnTextSpan = submitBtn.querySelector('.btn-text');
-        const originalText = btnTextSpan.innerText; // "Bejelentkezés" elmentése
-        
-        btnTextSpan.innerText = "Bejelentkezés folyamatban"; // Szöveg átírása
-        btnTextSpan.classList.add('loading-dots'); // Animáció bekapcsolása
-        // ----------------------------------------------
+        if (!requireOnline()) return;
 
-        setLoading(submitBtn, true);
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Bejelentkezés folyamatban');
         try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'LOGIN_USER', email, password })
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-            
-            // Ha a szerver azt mondja, hogy 2FA kell:
+            const result = await api(
+                'LOGIN_USER',
+                { email: $('loginEmail').value, password: $('loginPassword').value },
+                { auth: false }
+            );
+
             if (result.require2fa) {
-                tempLoginEmail = result.tempEmail; 
-                login2FAModal.classList.add('active'); 
-                
-                setTimeout(() => {
-                    const input = document.getElementById('login2FACode');
-                    if(input) input.focus();
-                }, 100);
-                
-                // Itt NEM állítjuk vissza a gombot, mert a folyamat még tart (a 2FA ablakban)
-                setLoading(submitBtn, false);
-                
-                // De a szöveget visszaírhatjuk, hogy a háttérben szép legyen
-                btnTextSpan.innerText = originalText;
-                btnTextSpan.classList.remove('loading-dots');
-                
-                return; 
+                tempLoginEmail = result.tempEmail;
+                openModal('login2FAModal', false);
+                setTimeout(() => $('login2FACode').focus(), 100);
+                return;
             }
 
-            // Normál belépés
-            localStorage.setItem('userToken', result.token);
-            localStorage.setItem('userData', JSON.stringify(result.user));
-            syncSettingsToCloud();
-
-            if (result.user.settings) {
-            applyCloudSettings(result.user.settings, result.user.email);
-            }
-
+            completeLogin(result);
             showSuccess(`Sikeres bejelentkezés, ${result.user.name}!`);
-            setTimeout(() => {
-                switchToUserView();
-
-                const userEmail = result.user.email;
-                const storageKey = `seen_newyear_2026_${userEmail}`;
-
-                if (!localStorage.getItem(storageKey)) {
-                    setTimeout(() => {
-                        localStorage.setItem(storageKey, 'true');
-                    }, 300);
-                }
-
-            }, 1000);
-            
+            setTimeout(() => SorUi.wipe(switchToUserView), 400);
         } catch (error) {
-            console.error("Bejelentkezési hiba:", error);
             showError(error.message || 'Hibás e-mail cím vagy jelszó!');
         } finally {
-            // Csak akkor kapcsoljuk ki a töltést és állítjuk vissza a szöveget, 
-            // ha nem nyílt meg a 2FA ablak
-            if (!login2FAModal.classList.contains('active')) {
-                 setLoading(submitBtn, false);
-                 
-                 // --- ÚJ RÉSZ: Szöveg visszaállítása ---
-                 btnTextSpan.innerText = originalText;
-                 btnTextSpan.classList.remove('loading-dots');
-                 // --------------------------------------
-            }
+            restore();
         }
     }
 
-    // --- ÚJ: FELHASZNÁLÓI FIÓK KEZELÉSE ---
-    
-    async function handleChangePassword(e) {
+    async function handle2FALogin(e) {
         e.preventDefault();
-        const currentPassword = document.getElementById('currentPassword').value;
-        const newPassword = document.getElementById('newPassword').value;
-        const newPasswordConfirm = document.getElementById('newPasswordConfirm').value;
-        const submitBtn = changePasswordForm.querySelector('.action-btn');
-        const btnTextSpan = submitBtn.querySelector('.btn-text');
-        const originalText = btnTextSpan ? btnTextSpan.innerText : "Mentés";
-        
-        if(btnTextSpan) {
-            btnTextSpan.innerText = "Mentés folyamatban";
-            btnTextSpan.classList.add('loading-dots');
+        const codeInput = $('login2FACode');
+        const btn = e.target.querySelector('button');
+        const originalText = btn.textContent;
+        btn.textContent = 'Ellenőrzés...';
+        btn.disabled = true;
+
+        try {
+            const result = await api(
+                'VERIFY_2FA_LOGIN',
+                { email: tempLoginEmail, token: codeInput.value },
+                { auth: false }
+            );
+            completeLogin(result);
+            closeModal('login2FAModal');
+            showSuccess('Sikeres belépés!');
+            SorUi.wipe(switchToUserView);
+        } catch (error) {
+            showError(error.message || 'Hibás kód!');
+        } finally {
+            btn.textContent = originalText;
+            btn.disabled = false;
+            codeInput.value = '';
+        }
+    }
+
+    const PASSWORD_RULES = [
+        [(p) => p.length >= 8, 'A jelszónak legalább 8 karakter hosszúnak kell lennie!'],
+        [(p) => /\d/.test(p), 'A jelszónak tartalmaznia kell legalább egy számot!'],
+        [
+            (p) => /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(p),
+            'A jelszónak tartalmaznia kell legalább egy speciális karaktert!'
+        ]
+    ];
+
+    async function handleGuestRegister(e) {
+        e.preventDefault();
+        const password = $('registerPassword').value;
+
+        const brokenRule = PASSWORD_RULES.find(([isValid]) => !isValid(password));
+        if (brokenRule) return showError(brokenRule[1]);
+        if (password !== $('registerPasswordConfirm').value) return showError('A két jelszó nem egyezik!');
+        if (!$('registerTerms').checked) {
+            return showError('A regisztrációhoz el kell fogadnod az Adatvédelmi Tájékoztatót!');
         }
 
-        if (newPassword !== newPasswordConfirm) {
-            showError("Az új jelszavak nem egyeznek!");
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Regisztráció folyamatban');
+        try {
+            const result = await api(
+                'REGISTER_USER',
+                { name: $('registerName').value, email: $('registerEmail').value, password },
+                { auth: false }
+            );
+            registerCard.classList.remove('active');
+            if (result.recoveryCode) {
+                $('newRecoveryCodeDisplay').textContent = result.recoveryCode;
+                openModal('recoveryCodeModal', false);
+            } else {
+                showSuccess('Sikeres regisztráció!');
+                setTimeout(() => loginCard.classList.add('active'), 300);
+            }
+        } catch (error) {
+            showError(error.message || 'A regisztráció sikertelen.');
+        } finally {
+            restore();
+        }
+    }
+
+    document.querySelectorAll('.switch-auth').forEach((link) => {
+        link.addEventListener('click', (e) => {
+            e.preventDefault();
+            const toRegister = link.dataset.target === 'register';
+            const [from, to] = toRegister ? [loginCard, registerCard] : [registerCard, loginCard];
+            from.classList.remove('active');
+            setTimeout(() => to.classList.add('active'), 300);
+        });
+    });
+
+    window.copyRecoveryCode = async function () {
+        try {
+            await navigator.clipboard.writeText($('newRecoveryCodeDisplay').textContent);
+            const feedback = $('copyFeedback');
+            feedback.style.opacity = '1';
+            setTimeout(() => (feedback.style.opacity = '0'), 2000);
+        } catch (error) {
+            console.error('Nem sikerült másolni', error);
+        }
+    };
+
+    window.closeRecoveryModal = function () {
+        closeModal('recoveryCodeModal');
+        if (userView.style.display !== 'none') return; // Google-fiók átvétele után már bent van
+        setTimeout(() => loginCard.classList.add('active'), 300);
+    };
+
+    // --- Elfelejtett jelszó ---
+    window.openForgotModal = function () {
+        loginCard.classList.remove('active');
+        openModal('forgotPasswordModal', false);
+    };
+    window.closeForgotModal = function () {
+        closeModal('forgotPasswordModal');
+        loginCard.classList.add('active');
+    };
+
+    async function handleForgotPassword(e) {
+        e.preventDefault();
+        const form = e.target;
+        const newPassword = $('forgotNewPassword').value;
+
+        if (newPassword !== $('forgotNewPasswordConfirm').value) {
+            showError('A két jelszó nem egyezik!');
+            $('forgotNewPassword').value = '';
+            $('forgotNewPasswordConfirm').value = '';
             return;
         }
-        if (newPassword.length < 6) {
-             showError("Az új jelszónak legalább 6 karakter hosszúnak kell lennie.");
-             return;
-        }
+        if (newPassword.length < 8) return showError('Az új jelszó túl rövid, legalább 8 karakter kell!');
 
-        setLoading(submitBtn, true);
+        const restore = showBusy(form.querySelector('.auth-btn'), 'Mentés folyamatban');
         try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-                body: JSON.stringify({ action: 'CHANGE_PASSWORD', oldPassword: currentPassword, newPassword: newPassword })
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "Szerverhiba");
-            
-            showSuccess("Jelszó sikeresen módosítva!");
-            changePasswordForm.reset();
+            const result = await api(
+                'RESET_PASSWORD',
+                { email: $('forgotEmail').value, recoveryCode: $('forgotRecoveryCode').value, newPassword },
+                { auth: false }
+            );
+            showSuccess(result.message);
+            closeForgotModal();
+            form.reset();
         } catch (error) {
-            showError(error.message || "Nem sikerült a jelszó módosítása.");
+            showError(error.message || 'Hiba történt.');
         } finally {
-            setLoading(submitBtn, false);
-            if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-            }
+            restore();
         }
     }
 
+    // --- Jelszómódosítás ---
+    async function handleChangePassword(e) {
+        e.preventDefault();
+        const form = e.target;
+        const newPassword = $('newPassword').value;
+        if (newPassword !== $('newPasswordConfirm').value) return showError('Az új jelszavak nem egyeznek!');
+        const brokenRule = PASSWORD_RULES.find(([isValid]) => !isValid(newPassword));
+        if (brokenRule) return showError(brokenRule[1]);
 
-    // === GOOGLE AUTH KONFIGURÁCIÓ ===
-    // Ide írd be a Google Cloud Console-ból kapott ID-t (ugyanaz, ami a Vercelben van)
-    const GOOGLE_CLIENT_ID = "150385298353-bq6vu49q2rh1lvkbblfa3hf67nun0adl.apps.googleusercontent.com";
+        const restore = showBusy(form.querySelector('.action-btn'), 'Mentés folyamatban');
+        try {
+            const result = await api('CHANGE_PASSWORD', { oldPassword: $('currentPassword').value, newPassword });
+            // A régi token a jelszócserével érvényét vesztette (a többi eszköz így kilép)
+            if (result.token) localStorage.setItem('userToken', result.token);
+            showSuccess('Jelszó sikeresen módosítva!');
+            form.reset();
+        } catch (error) {
+            showError(error.message || 'Nem sikerült a jelszó módosítása.');
+        } finally {
+            restore();
+        }
+    }
 
-    function initGoogleAuth() {
+    // --- Google fiók ---
+    const GOOGLE_CLIENT_ID = '150385298353-bq6vu49q2rh1lvkbblfa3hf67nun0adl.apps.googleusercontent.com';
+
+    window.addEventListener('load', () => {
         if (typeof google === 'undefined') return;
+        google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: handleGoogleResponse });
+        const container = $('googleLoginBtn');
+        if (container) {
+            google.accounts.id.renderButton(container, {
+                theme: 'filled_black',
+                size: 'large',
+                width: '250',
+                text: 'signin_with'
+            });
+        }
+    });
 
-        google.accounts.id.initialize({
-            client_id: GOOGLE_CLIENT_ID,
-            callback: handleGoogleResponse
+    // Bejelentkezve összeköti a fiókot, vendégként beléptet
+    async function handleGoogleResponse({ credential }) {
+        const isLoggedIn = userView.style.display !== 'none';
+        try {
+            if (isLoggedIn) {
+                const result = await api('LINK_GOOGLE_ACCOUNT', { token: credential });
+                showSuccess(result.message);
+                patchUserData({ isGoogleLinked: true });
+                updateSettingsUI();
+            } else {
+                await loginWithGoogle({ token: credential });
+            }
+        } catch (error) {
+            if (error.details?.needsPassword) {
+                pendingGoogleToken = credential;
+                $('googleLinkPassword').value = '';
+                openModal('googleLinkModal', false);
+                return;
+            }
+            showError(error.message || (isLoggedIn ? 'Hiba az összekötéskor' : 'Sikertelen Google belépés'));
+        }
+    }
+
+    async function loginWithGoogle(payload) {
+        const result = await api('GOOGLE_LOGIN', payload, { auth: false });
+        completeLogin(result);
+        closeGoogleLinkModal();
+        showSuccess(`Sikeres belépés Google-lel! Szia, ${result.user.name}!`);
+        SorUi.wipe(() => {
+            switchToUserView();
+            if (!result.recoveryCode) return;
+            // Átvett fiók: a régi helyreállító kód is megszűnt
+            $('newRecoveryCodeDisplay').textContent = result.recoveryCode;
+            openModal('recoveryCodeModal', false);
         });
+    }
 
-        // Login gomb renderelése
-        const loginContainer = document.getElementById('googleLoginBtn');
-        if (loginContainer) {
-            google.accounts.id.renderButton(
-                loginContainer,
-                { theme: "filled_black", size: "large", width: "250", text: "signin_with" }
+    // Az e-mail-címhez már van fiók: jelszóval összeköthető, vagy a cím tulajdonosa átveheti
+    let pendingGoogleToken = '';
+
+    async function linkGoogleAtLogin(button, proof) {
+        const restore = showBusy(button, 'Belépés folyamatban');
+        try {
+            await loginWithGoogle({ token: pendingGoogleToken, ...proof });
+        } catch (error) {
+            showError(error.message || 'Sikertelen Google belépés');
+        } finally {
+            restore();
+        }
+    }
+
+    $('googleLinkForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        linkGoogleAtLogin(e.target.querySelector('.auth-btn'), { password: $('googleLinkPassword').value });
+    });
+
+    window.takeOverGoogleAccount = function (button) {
+        const question =
+            'Átveszed a fiókot? A régi jelszó és helyreállító kód megszűnik, és minden más eszköz kilép. Az adatok megmaradnak.';
+        if (confirm(question)) linkGoogleAtLogin(button, { takeOver: true });
+    };
+
+    window.closeGoogleLinkModal = function () {
+        pendingGoogleToken = '';
+        closeModal('googleLinkModal');
+    };
+
+    window.unlinkGoogleAccount = async function () {
+        if (!confirm('Biztosan meg akarod szüntetni a kapcsolatot a Google fiókoddal?')) return;
+        const btn = document.querySelector('#googleLinkBtn button');
+        if (btn) {
+            btn.textContent = 'Bontás...';
+            btn.disabled = true;
+        }
+        try {
+            const result = await api('UNLINK_GOOGLE_ACCOUNT');
+            showSuccess(result.message);
+            patchUserData({ isGoogleLinked: false });
+        } catch (error) {
+            showError(error.message || 'Hiba a leválasztáskor.');
+        }
+        updateSettingsUI(); // újrarajzolja a gombot a tényleges állapot szerint
+    };
+
+    // --- Kétlépcsős azonosítás (2FA) ---
+    const user2FAToggle = $('user2FAToggle');
+    let temp2FASecret = '';
+
+    // A kapcsoló csak a szerver visszaigazolása után vált át ténylegesen
+    user2FAToggle?.addEventListener('change', async () => {
+        const turnOn = user2FAToggle.checked;
+        user2FAToggle.checked = !turnOn;
+        if (!turnOn) return openDisable2FAModal();
+
+        try {
+            const result = await api('MANAGE_2FA', { subAction: 'GENERATE' });
+            if (!result.qrCode) return;
+            $('qrCodeImage').src = result.qrCode;
+            $('manualSecret').textContent = result.secret;
+            temp2FASecret = result.secret;
+            openModal('setup2FAModal', false);
+        } catch {
+            showError('Hiba a 2FA generálásakor.');
+        }
+    });
+
+    $('confirm2FABtn').addEventListener('click', async () => {
+        const code = $('setup2FACode').value;
+        if (code.length < 6) return showError('Add meg a 6 jegyű kódot!');
+        try {
+            await api('MANAGE_2FA', { subAction: 'ENABLE', code, secret: temp2FASecret });
+            showSuccess('2FA sikeresen bekapcsolva!');
+            close2FAModal();
+            user2FAToggle.checked = true;
+            patchUserData({ has2FA: true });
+        } catch (error) {
+            showError(error.message || 'Hibás kód!');
+        }
+    });
+
+    window.close2FAModal = function () {
+        closeModal('setup2FAModal');
+        $('setup2FACode').value = '';
+    };
+
+    // 6 jegyű 2FA kód vagy a hosszabb helyreállító kód
+    const isDisable2FAConfirmed = (value) => value.trim().length >= 6;
+
+    window.openDisable2FAModal = function () {
+        requireTypedConfirmation($('disable2FACode'), $('finalDisable2FABtn'), isDisable2FAConfirmed);
+        openModal('disable2FAModal');
+    };
+    window.closeDisable2FAModal = () => closeModal('disable2FAModal');
+
+    window.confirmDisable2FA = async function () {
+        const code = $('disable2FACode').value;
+        if (!isDisable2FAConfirmed(code)) return;
+        const btn = $('finalDisable2FABtn');
+        const originalText = btn.textContent;
+        btn.textContent = 'Kikapcsolás...';
+        btn.disabled = true;
+        try {
+            await api('MANAGE_2FA', { subAction: 'DISABLE', code });
+            showSuccess('2FA sikeresen kikapcsolva!');
+            closeDisable2FAModal();
+            user2FAToggle.checked = false;
+            patchUserData({ has2FA: false });
+        } catch (error) {
+            showError(error.message || 'Nem sikerült kikapcsolni a 2FA-t.');
+        } finally {
+            btn.textContent = originalText;
+            btn.disabled = false;
+        }
+    };
+
+    // --- Fiók törlése ---
+    function openDeleteAccountModal() {
+        requireTypedConfirmation($('deleteConfirmationInput'), $('finalDeleteBtn'), isDeleteConfirmed);
+        openModal('deleteAccountModal', false);
+    }
+    window.closeDeleteModal = () => closeModal('deleteAccountModal');
+
+    window.confirmDeleteAccount = async function () {
+        if (!isDeleteConfirmed($('deleteConfirmationInput').value)) return;
+        const btn = $('finalDeleteBtn');
+        const originalText = btn.textContent;
+        btn.textContent = 'Törlés folyamatban...';
+        setLoading(btn, true);
+        try {
+            await api('DELETE_USER');
+            closeDeleteModal();
+            alert('A fiókodat és minden adatodat töröltük. Viszlát!');
+            switchToGuestView();
+        } catch (error) {
+            showError(error.message || 'A fiók törlése nem sikerült.');
+        } finally {
+            setLoading(btn, false);
+            btn.textContent = originalText;
+        }
+    };
+
+    // ============================================================
+    // NÉZETVÁLTÁS
+    // ============================================================
+
+    function showView(activeView) {
+        [guestView, userView, adminView].forEach((view) => {
+            view.style.display = view === activeView ? 'block' : 'none';
+        });
+        window.scrollTo(0, 0);
+    }
+
+    function switchToGuestView() {
+        document.body.classList.remove('custom-cursor-active');
+        localStorage.removeItem('userToken');
+        localStorage.removeItem('userData');
+
+        // Az előző felhasználó adatai nem maradhatnak a memóriában és a felületen
+        currentUserBeers = [];
+        currentUserDrinks = [];
+        currentConsMap = {};
+        currentConsEntries = [];
+        beersData = [];
+        usersData = [];
+        filteredBeers = [];
+        allRecommendationsData = [];
+
+        $('achievementsGrid').innerHTML = '';
+        $('achievementProgressText').textContent = '';
+        $('achievementProgressBar').style.setProperty('--w', '0%');
+        $('currentLevelDisplay').textContent = '-';
+        ['userBeerCards', 'userDrinkCards', 'statLead', 'statTypeBars', 'statSenses', 'consShelf'].forEach((id) => {
+            $(id).innerHTML = '';
+        });
+        $('userWelcomeMessage').textContent = ''; // a rang jelvényt is eltávolítja
+        $('liveSearchInput').value = '';
+        hideSearchSuggestions();
+
+        showView(guestView);
+    }
+
+    function switchToUserView() {
+        showView(userView);
+
+        // Az új felhasználó adatainak betöltéséig ne látszódjanak régi ajánlások
+        allRecommendationsData = [];
+        $('recommendationsList').innerHTML = '<div class="recap-spinner"></div>';
+
+        initViewSettings();
+        updateSettingsUI();
+        openTab(userView, 'user-beers-content');
+        if (navigator.onLine) {
+            ['userBeerCards', 'userDrinkCards'].forEach(
+                (id) => ($(id).innerHTML = '<div class="recap-spinner"></div>')
             );
         }
+        loadDashboard();
+
+        setTimeout(checkPolicyUpdate, 1000);
+        setTimeout(maybeShowLeaderboardAnnouncement, 1200);
     }
 
-    // A válasz kezelése (ez fut le, ha a felhasználó kiválasztotta a Google fiókját)
-    async function handleGoogleResponse(response) {
-        // Megnézzük, hogy a felhasználó be van-e jelentkezve az oldaladra
-        const isUserLoggedIn = document.getElementById('userView').style.display !== 'none';
+    function switchToAdminView() {
+        showView(adminView);
+        openTab(adminView, 'admin-dashboard-content');
+        loadAdminData();
+        updateSettingsUI();
+    }
 
-        if (isUserLoggedIn) {
-            // Ha bent van -> Összekötés
-            await linkGoogleAccount(response.credential);
-        } else {
-            // Ha kint van -> Belépés/Regisztráció
-            await loginWithGoogle(response.credential);
+    // Világos/sötét váltáskor a grafikonokat az új színekkel kell újrarajzolni
+    document.addEventListener('sorapp:mode', () => {
+        if ($('user-stats-content').classList.contains('active')) updateMyStatistics();
+        if (adminView.style.display === 'block') renderAdminCharts();
+        redrawRecapCharts();
+    });
+
+    // A fülekhez tartozó adatokat csak megnyitáskor töltjük be
+    const TAB_LOADERS = {
+        'user-ideas-content': loadUserIdeas,
+        'user-recommendations-content': loadRecommendations,
+        'user-consumption-content': loadConsBeerList,
+        'user-leaderboard-content': loadLeaderboard,
+        'user-stats-content': () => setTimeout(updateMyStatistics, 100), // a grafikonhoz már látszania kell a panelnek
+        'admin-ideas-content': loadAllIdeasForAdmin,
+        'admin-tickets-content': loadAdminTickets,
+        'admin-moderation-content': loadModerationTasks,
+        'admin-beers-content': loadAdminData
+    };
+
+    function openTab(view, paneId) {
+        view.querySelectorAll('.main-tab-pane').forEach((pane) => pane.classList.toggle('active', pane.id === paneId));
+        view.querySelectorAll('.nav-item').forEach((button) => {
+            const isActive = button.dataset.tabContent === paneId;
+            button.classList.toggle('active', isActive);
+            button.toggleAttribute('aria-current', isActive);
+            if (isActive) view.querySelector('.page-title').textContent = button.textContent.trim();
+        });
+        view.querySelectorAll('[data-tab-link]').forEach((button) => {
+            if (button.dataset.tabLink === paneId) button.setAttribute('aria-current', 'page');
+            else button.removeAttribute('aria-current');
+        });
+        view.classList.remove('menu-open');
+
+        if (view === userView) {
+            const isHome = paneId === 'user-beers-content';
+            $('userWelcomeMessage').hidden = !isHome; // a köszönés csak a Söreim oldal címe
+            view.querySelector('.page-title').hidden = isHome;
+            view.classList.toggle('dr', paneId === 'user-drinks-content'); // az italok saját színei
         }
+        TAB_LOADERS[paneId]?.();
     }
 
-    async function loginWithGoogle(token) {
-        try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'GOOGLE_LOGIN', token: token })
+    function initTabs(view) {
+        view.querySelectorAll('.nav-item').forEach((button) => {
+            button.addEventListener('click', () => {
+                openTab(view, button.dataset.tabContent);
+                window.scrollTo(0, 0);
             });
-            const result = await response.json();
-            
-            if (!response.ok) throw new Error(result.error || "Sikertelen Google belépés");
+        });
+        // Az alsó sáv ugyanazokat a gombokat nyomja meg, mint az oldalsó menü
+        view.querySelectorAll('[data-tab-link]').forEach((button) => {
+            button.addEventListener('click', () => {
+                view.querySelector(`.nav-item[data-tab-content="${button.dataset.tabLink}"]`).click();
+            });
+        });
+        view.querySelector('[data-menu-open]').addEventListener('click', () => view.classList.add('menu-open'));
+        view.querySelectorAll('[data-menu-close]').forEach((el) => {
+            el.addEventListener('click', () => view.classList.remove('menu-open'));
+        });
+    }
 
-            // Sikeres belépés mentése
-            localStorage.setItem('userToken', result.token);
-            localStorage.setItem('userData', JSON.stringify(result.user));
-            syncSettingsToCloud();
+    // ============================================================
+    // SAJÁT ADATOK BETÖLTÉSE ÉS MENTÉSE
+    // ============================================================
 
-            if (result.user.settings) {
-            applyCloudSettings(result.user.settings, result.user.email);
-            }
+    // A söröknek és italoknak ugyanaz a logikája – csak ezekben térnek el
+    const COLLECTIONS = {
+        beer: {
+            label: 'Sör',
+            nameField: 'beerName',
+            categoryField: 'type',
+            percentageField: 'beerPercentage',
+            fields: ['Name', 'Type', 'Location', 'Percentage', 'Look', 'Smell', 'Taste', 'Notes'],
+            loadAction: 'GET_USER_BEERS',
+            addAction: 'ADD_USER_BEER',
+            editAction: 'EDIT_USER_BEER',
+            tableBody: $('userBeerTableBody'),
+            cards: $('userBeerCards'),
+            sortSelect: $('userBeerSort'),
+            pane: $('user-beers-content'),
+            colspan: 10,
+            emptyText: 'Még nem értékeltél egy sört sem. Koppints az Új gombra, és töltsd ki az elsőt.',
+            limitText: 'sör. A Beállításokban növelheted, mennyi látsszon egyszerre.',
+            loadError: 'Nem sikerült betölteni a söreidet.',
+            addError: 'Nem sikerült a sört hozzáadni.',
+            getItems: () => currentUserBeers,
+            setItems: (items) => (currentUserBeers = items),
+            reload: () => loadUserData()
+        },
+        drink: {
+            label: 'Ital',
+            nameField: 'drinkName',
+            categoryField: 'category',
+            percentageField: 'drinkPercentage',
+            fields: ['Name', 'Category', 'Type', 'Location', 'Percentage', 'Look', 'Smell', 'Taste', 'Notes'],
+            loadAction: 'GET_USER_DRINKS',
+            addAction: 'ADD_USER_DRINK',
+            editAction: 'EDIT_USER_DRINK',
+            tableBody: $('userDrinkTableBody'),
+            cards: $('userDrinkCards'),
+            sortSelect: $('userDrinkSort'),
+            pane: $('user-drinks-content'),
+            colspan: 12,
+            emptyText: 'Még nem értékeltél egy italt sem. Koppints az Új gombra, és töltsd ki az elsőt.',
+            limitText: 'ital. A Beállításokban növelheted, mennyi látsszon egyszerre.',
+            loadError: 'Nem sikerült betölteni az italaidat.',
+            addError: 'Nem sikerült az italt hozzáadni.',
+            getItems: () => currentUserDrinks,
+            setItems: (items) => (currentUserDrinks = items),
+            reload: () => loadUserDrinks()
+        }
+    };
 
-            showSuccess(`Sikeres belépés Google-lel! Szia ${result.user.name}!`);
-            
-            // Login ablak eltüntetése, User nézet megjelenítése
-            // (Itt a meglévő függvényedet hívjuk)
-            switchToUserView(); 
+    // Űrlapmező neve → API mező neve (Name → beerName, Percentage → drinkPercentage, Look → look)
+    const apiFieldName = (kind, field) =>
+        field === 'Name' || field === 'Percentage' ? `${kind}${field}` : field.toLowerCase();
 
+    function readItemForm(kind, prefix) {
+        const values = {};
+        COLLECTIONS[kind].fields.forEach((field) => {
+            const { value } = $(`${prefix}${field}`);
+            values[apiFieldName(kind, field)] = field === 'Percentage' ? value || 0 : value;
+        });
+        return values;
+    }
+
+    // A frissen mentett tétel sorszáma: a listában kiemelve jelenik meg, és oda repül a pohár
+    const newestIndex = { beer: -1, drink: -1 };
+
+    // Egy lista letöltése, kirajzolása és a fejléc számainak frissítése
+    async function fetchCollection(kind, { markNewest = false } = {}) {
+        const collection = COLLECTIONS[kind];
+        const items = await api(collection.loadAction);
+        // originalIndex: a szerver ez alapján azonosítja a tételt rendezés és szűrés után is
+        collection.setItems(items.map((item, originalIndex) => ({ ...item, originalIndex })));
+        if (markNewest) newestIndex[kind] = items.length - 1;
+        renderSortedCollection(kind);
+        updateHeaderStats(kind);
+    }
+
+    // Minden, ami a sörök és italok együttes listájából számolódik
+    async function refreshDerivedData() {
+        await checkAchievements();
+        renderAchievements();
+        // Rejtett panelre fölösleges grafikont rajzolni: a fül megnyitásakor úgyis frissül
+        if ($('user-stats-content').classList.contains('active')) updateMyStatistics();
+    }
+
+    async function reloadCollection(kind) {
+        if (!navigator.onLine || !getUserData()) return;
+        try {
+            await fetchCollection(kind);
+            await refreshDerivedData();
         } catch (error) {
-            showError(error.message);
+            handleApiError(error, COLLECTIONS[kind].loadError);
         }
     }
 
-    async function linkGoogleAccount(token) {
-        try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-                },
-                body: JSON.stringify({ action: 'LINK_GOOGLE_ACCOUNT', token: token })
-            });
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "Hiba az összekötéskor");
+    async function loadUserData() {
+        await reloadCollection('beer');
+        await loadConsumptionData();
+    }
+    const loadUserDrinks = () => reloadCollection('drink');
 
-            showSuccess(result.message);
-            
-            // --- EZT A RÉSZT FRISSÍTSD: ---
-            // Lokális adat frissítése
-            const userData = JSON.parse(localStorage.getItem('userData'));
-            userData.isGoogleLinked = true;
-            localStorage.setItem('userData', JSON.stringify(userData));
-            syncSettingsToCloud();
-            
-            // UI újrarajzolása
+    // Belépés utáni első betöltés: minden lista párhuzamosan, az összesítés egyszer
+    async function loadDashboard() {
+        const userData = getUserData();
+        if (!userData || !navigator.onLine) return;
+        $('userWelcomeMessage').textContent = `Szia, ${userData.name}!`;
+        updateHeaderBadge();
+        updateStreakDisplay();
+        loadRecommendations();
+        try {
+            // Előbb a felhőben tárolt eredmények kellenek, csak utána jöhet az új eredmények ellenőrzése
+            await Promise.all([
+                fetchCollection('beer'),
+                fetchCollection('drink'),
+                loadConsumptionData(),
+                refreshUserData()
+            ]);
+            await refreshDerivedData();
+        } catch (error) {
+            handleApiError(error, COLLECTIONS.beer.loadError);
+        }
+    }
+
+    // Széria, eredmények, rang és beállítások frissítése a felhőből
+    async function refreshUserData() {
+        try {
+            const { streak, achievements, badge, settings } = await api('REFRESH_USER_DATA');
+            const userData = getUserData();
+            if (!userData) return; // közben kijelentkezett
+            patchUserData({ streak, achievements, badge, ...(settings && { settings }) });
+            applyCloudSettings(settings, userData.email);
+            updateStreakDisplay();
+            updateHeaderBadge();
+            renderAchievements();
             updateSettingsUI();
-
         } catch (error) {
-            showError(error.message);
+            console.error('Hiba az adatok frissítésekor:', error);
         }
     }
 
-    // Google gomb betöltése az oldal betöltésekor
-    window.onload = function() {
-        initGoogleAuth();
-    };
+    async function loadConsumptionData() {
+        try {
+            const data = await api('GET_CONSUMPTIONS');
+            currentConsMap = data.map || {};
+            currentConsEntries = data.entries || [];
+        } catch {
+            currentConsMap = {};
+            currentConsEntries = [];
+        }
+    }
 
-    // ======================================================
-    // === ÚJ: FŐ NAVIGÁCIÓS FÜLEK KEZELÉSE ===
-    // ======================================================
+    // --- Az értékelő űrlap pohara, csúszkái és típusgombjai ---
+    const scoreAverage = (values) => (toNumber(values.look) + toNumber(values.smell) + toNumber(values.taste)) / 3;
 
-    function initializeMainTabs(viewElement) {
-    // Kétféle navigációt támogatunk: a régi tab-listát (admin) és az új oldalsávot (user)
-    const navButtons = viewElement.querySelectorAll('.main-tab-btn, .nav-item[data-tab-content]');
-    const tabPanes = viewElement.querySelectorAll('.main-tab-pane');
+    // Az űrlap minden változására együtt mozog a pohár; a visszaadott függvény kívülről is frissíti
+    function initRateForm(kind, prefix) {
+        const form = $(`${prefix}Form`) || $(`add${capitalize(kind)}Form`);
+        const modal = form.closest('.modal-content');
+        const typeField = $(`${prefix}${kind === 'beer' ? 'Type' : 'Category'}`);
+        const chips = [...modal.querySelectorAll('.chip')];
+        const fillGlass = SorUi.vessel(modal.querySelector('[data-vessel]'));
+        const syncSliders = [...modal.querySelectorAll('.score-row')].map(SorUi.initScoreRow);
+        const lookOfType = (type) => (kind === 'beer' ? SorUi.beerLook(type) : SorUi.drinkLook(type || 'Koktél'));
 
-    navButtons.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            // Megakadályozzuk, hogy a gomb belsejére kattintva elvesszen a referencia
-            const clickedButton = e.target.closest('button'); 
-            if (!clickedButton) return;
-
-            // Ha kijelentkezés gomb, azt hagyjuk a saját eseménykezelőjére
-            if (clickedButton.id === 'userLogoutBtn') return;
-
-            // Aktív állapot beállítása
-            navButtons.forEach(b => b.classList.remove('active'));
-            clickedButton.classList.add('active');
-
-            // Címsor frissítése mobilon
-            const label = clickedButton.querySelector('.label');
-            const dashboardTitle = document.querySelector('.dashboard-topbar h3');
-            if(dashboardTitle && label) {
-                dashboardTitle.textContent = label.textContent;
-            }
-
-            // Tartalom váltása
-            const targetPaneId = clickedButton.dataset.tabContent;
-            tabPanes.forEach(pane => {
-                pane.classList.toggle('active', pane.id === targetPaneId);
+        const refresh = () => {
+            const look = lookOfType(typeField.value);
+            const [lookScore, smell, taste] = ['Look', 'Smell', 'Taste'].map((field) => $(`${prefix}${field}`).value);
+            fillGlass(scoreAverage({ look: lookScore, smell, taste }), look);
+            modal.querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+            chips.forEach((chip) => chip.setAttribute('aria-pressed', chip.dataset.value === typeField.value));
+        };
+        chips.forEach((chip) => {
+            const color = document.createElement('i');
+            color.style.setProperty('--c', SorUi.LOOKS[lookOfType(chip.dataset.value)].color);
+            chip.prepend(color);
+            chip.addEventListener('click', () => {
+                typeField.value = chip.dataset.value;
+                chip.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+                refresh();
             });
-            
-            if(targetPaneId === 'user-ideas-content') loadUserIdeas();
-            if(targetPaneId === 'admin-ideas-content') loadAllIdeasForAdmin();
-            
-            // 2. Hibajegyek betöltése
-            if(targetPaneId === 'admin-tickets-content') loadAdminTickets();
-            
-            // 3. JELENTÉSEK (MODERÁCIÓ) BETÖLTÉSE - EZ HIÁNYZOTT!
-            if(targetPaneId === 'admin-moderation-content') loadModerationTasks();
-            
-            // 4. Sörök listájának frissítése (hogy mindig friss legyen)
-            if(targetPaneId === 'admin-beers-content') loadAdminData();
-            // 5.
-            if (targetPaneId === 'user-consumption-content') loadConsBeerList();
-            // 6. Toplista betöltése
-            if (targetPaneId === 'user-leaderboard-content') loadLeaderboard();
         });
-    });
-}
+        form.addEventListener('input', refresh);
+        form.addEventListener('change', refresh);
 
-// ======================================================
-// === TOPLISTA ÉS PUBLIKUS PROFILOK ===
-// ======================================================
-
-let leaderboardData = [];
-
-// A saját publikus profil kapcsoló állapota (OPT-IN: alapértelmezés szerint kikapcsolva)
-function isMyProfilePublic() {
-    const ud = JSON.parse(localStorage.getItem('userData') || 'null');
-    if (!ud) return false;
-    return localStorage.getItem(`public_profile_optin_${ud.email}`) === 'true';
-}
-
-// A publikus profil be/kikapcsolása egy helyen (kapcsoló, bejelentő modal és toplista-sáv is ezt hívja).
-// Megvárható (await), hogy a felhő-szinkron után már az új állapotot lássa a szerver is.
-async function setPublicProfileOptIn(enabled, silent = false) {
-    const ud = JSON.parse(localStorage.getItem('userData') || 'null');
-    if (!ud) return;
-    localStorage.setItem(`public_profile_optin_${ud.email}`, enabled);
-
-    const ppToggle = document.getElementById('publicProfileToggle');
-    if (ppToggle) ppToggle.checked = enabled;
-
-    if (!silent) {
-        showNotification(
-            enabled
-                ? 'Publikus profil bekapcsolva! Mostantól szerepelsz a toplistán. 🏅'
-                : 'Publikus profil kikapcsolva. Lekerültél a toplistáról. 🔒',
-            'success'
-        );
+        const sync = () => {
+            syncSliders.forEach((syncSlider) => syncSlider());
+            refresh();
+        };
+        sync();
+        return sync;
     }
-    renderLeaderboard();
-    await syncSettingsToCloud();
-}
-
-async function loadLeaderboard() {
-    const listEl = document.getElementById('leaderboardList');
-    const podiumEl = document.getElementById('leaderboardPodium');
-    if (!listEl) return;
-
-    listEl.innerHTML = '<div class="recap-spinner"></div>';
-    if (podiumEl) podiumEl.innerHTML = '';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ action: 'GET_LEADERBOARD' })
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Nem sikerült betölteni a toplistát.');
-
-        leaderboardData = result.leaderboard || [];
-        renderLeaderboard();
-    } catch (error) {
-        console.error('Toplista betöltési hiba:', error);
-        listEl.innerHTML = `<p class="lb-empty">⚠️ ${escapeHtml(error.message)}</p>`;
-    }
-}
-
-function renderLeaderboard() {
-    const listEl = document.getElementById('leaderboardList');
-    const podiumEl = document.getElementById('leaderboardPodium');
-    const noteEl = document.getElementById('leaderboardPrivacyNote');
-    if (!listEl) return;
-
-    // Figyelmeztető sáv, ha a saját profilunk rejtett
-    if (noteEl) noteEl.style.display = isMyProfilePublic() ? 'none' : 'flex';
-
-    const sortSelector = document.getElementById('leaderboardSortSelector');
-    const sortBy = sortSelector ? sortSelector.value : 'total';
-    const MIN_RATINGS_FOR_AVG = 3;
-
-    const sorted = [...leaderboardData];
-    if (sortBy === 'avg') {
-        // Átlagnál a kevés értékeléssel rendelkezők hátra kerülnek, hogy 1 db 10-es ne vigye a listát
-        sorted.sort((a, b) => {
-            const aQ = a.totalCount >= MIN_RATINGS_FOR_AVG ? 1 : 0;
-            const bQ = b.totalCount >= MIN_RATINGS_FOR_AVG ? 1 : 0;
-            if (aQ !== bQ) return bQ - aQ;
-            return b.avgScore - a.avgScore || b.totalCount - a.totalCount;
-        });
-    } else if (sortBy === 'streak') {
-        sorted.sort((a, b) => b.longestStreak - a.longestStreak || b.currentStreak - a.currentStreak || b.totalCount - a.totalCount);
-    } else if (sortBy === 'achievements') {
-        sorted.sort((a, b) => b.achievementCount - a.achievementCount || b.totalCount - a.totalCount);
-    } else {
-        sorted.sort((a, b) => b.totalCount - a.totalCount || b.avgScore - a.avgScore);
-    }
-
-    if (sorted.length === 0) {
-        if (podiumEl) podiumEl.innerHTML = '';
-        listEl.innerHTML = '<p class="lb-empty">Még senki sem szerepel a toplistán. Értékelj egy sört, és tiéd lehet az első hely! 🍺</p>';
-        return;
-    }
-
-    const metricOf = (u) => {
-        if (sortBy === 'avg') return `⭐ ${Number(u.avgScore).toFixed(2)} <small>(${u.totalCount} db)</small>`;
-        if (sortBy === 'streak') return `🔥 ${u.longestStreak} hét`;
-        if (sortBy === 'achievements') return `🏆 ${u.achievementCount} db`;
-        return `🍻 ${u.totalCount} db`;
+    const syncRateForm = {
+        beer: initRateForm('beer', 'beer'),
+        drink: initRateForm('drink', 'drink'),
+        editBeer: initRateForm('beer', 'editBeer'),
+        editDrink: initRateForm('drink', 'editDrink')
     };
 
-    const medals = ['🥇', '🥈', '🥉'];
-
-    // Dobogó (top 3)
-    if (podiumEl) {
-        podiumEl.innerHTML = sorted.slice(0, 3).map((u, i) => `
-            <div class="podium-spot podium-rank-${i + 1} ${u.isMe ? 'is-me' : ''}" onclick="openPublicProfile('${escapeHtml(u.publicId)}')" title="Profil megtekintése">
-                <div class="podium-medal">${medals[i]}</div>
-                <div class="podium-avatar">${escapeHtml((u.name || '?').charAt(0).toUpperCase())}</div>
-                <div class="podium-name">${escapeHtml(u.name)}${u.isMe ? ' <span class="lb-me-tag">Te</span>' : ''}</div>
-                ${u.badge ? `<div class="podium-badge">${escapeHtml(u.badge)}</div>` : ''}
-                <div class="podium-metric">${metricOf(u)}</div>
-            </div>
-        `).join('');
-    }
-
-    // Lista a 4. helytől
-    const rest = sorted.slice(3);
-    if (rest.length === 0) {
-        listEl.innerHTML = '';
-        return;
-    }
-
-    listEl.innerHTML = rest.map((u, i) => `
-        <div class="lb-row ${u.isMe ? 'is-me' : ''}" onclick="openPublicProfile('${escapeHtml(u.publicId)}')" title="Profil megtekintése">
-            <span class="lb-rank">${i + 4}.</span>
-            <span class="lb-avatar">${escapeHtml((u.name || '?').charAt(0).toUpperCase())}</span>
-            <span class="lb-name">
-                ${escapeHtml(u.name)}${u.isMe ? ' <span class="lb-me-tag">Te</span>' : ''}
-                ${u.badge ? `<span class="lb-badge">${escapeHtml(u.badge)}</span>` : ''}
-            </span>
-            <span class="lb-metric">${metricOf(u)}</span>
-        </div>
-    `).join('');
-}
-
-// Publikus profil modal megnyitása
-window.openPublicProfile = async function(publicId) {
-    const modal = document.getElementById('publicProfileModal');
-    const body = document.getElementById('publicProfileBody');
-    const nameEl = document.getElementById('publicProfileName');
-    const badgeEl = document.getElementById('publicProfileBadge');
-    const avatarEl = document.getElementById('publicProfileAvatar');
-    if (!modal || !body) return;
-
-    nameEl.textContent = 'Betöltés...';
-    badgeEl.textContent = '';
-    avatarEl.textContent = '🍺';
-    body.innerHTML = '<div class="recap-spinner"></div>';
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ action: 'GET_PUBLIC_PROFILE', publicId })
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'A profil nem érhető el.');
-
-        nameEl.textContent = result.name + (result.isMe ? ' (Te)' : '');
-        badgeEl.textContent = result.badge || '';
-        avatarEl.textContent = (result.name || '?').charAt(0).toUpperCase();
-
-        const s = result.stats;
-        const topList = (items, emptyText) => (items && items.length)
-            ? items.map((b, i) => `
-                <div class="pp-top-item">
-                    <span class="pp-top-rank">${['🥇', '🥈', '🥉'][i] || ''}</span>
-                    <span class="pp-top-name">${escapeHtml(b.name)}</span>
-                    <span class="pp-top-type">${escapeHtml(b.type)}</span>
-                    <span class="pp-top-score">${Number(b.avg).toFixed(2)}</span>
-                </div>`).join('')
-            : `<p class="pp-empty">${emptyText}</p>`;
-
-        body.innerHTML = `
-            ${result.isMe && !result.isPublic ? '<div class="leaderboard-privacy-note" style="margin-bottom: 15px;"><span>🔒</span><span>A profilod jelenleg privát — ezt az előnézetet csak te látod.</span></div>' : ''}
-            <div class="pp-stats-grid">
-                <div class="pp-stat"><span class="pp-stat-val">${s.totalCount}</span><span class="pp-stat-label">Értékelés</span></div>
-                <div class="pp-stat"><span class="pp-stat-val">⭐ ${Number(s.avgScore).toFixed(2)}</span><span class="pp-stat-label">Átlagpontszám</span></div>
-                <div class="pp-stat"><span class="pp-stat-val">🔥 ${s.currentStreak}</span><span class="pp-stat-label">Aktuális streak</span></div>
-                <div class="pp-stat"><span class="pp-stat-val">🏆 ${s.achievementCount}</span><span class="pp-stat-label">Eredmény</span></div>
-                <div class="pp-stat"><span class="pp-stat-val">🍺 ${s.beerCount}</span><span class="pp-stat-label">Sör</span></div>
-                <div class="pp-stat"><span class="pp-stat-val">🍹 ${s.drinkCount}</span><span class="pp-stat-label">Ital</span></div>
-            </div>
-            ${s.favType ? `<p class="pp-fact">Kedvenc típus: <strong>${escapeHtml(s.favType)}</strong></p>` : ''}
-            ${s.favLocation ? `<p class="pp-fact">Kedvenc hely: <strong>${escapeHtml(s.favLocation)}</strong></p>` : ''}
-            ${s.firstDate ? `<p class="pp-fact">Első értékelés: <strong>${escapeHtml(s.firstDate)}</strong></p>` : ''}
-            <h4 class="pp-section-title">🍺 Top sörök</h4>
-            ${topList(result.topBeers, 'Még nincs értékelt sör.')}
-            <h4 class="pp-section-title">🍹 Top italok</h4>
-            ${topList(result.topDrinks, 'Még nincs értékelt ital.')}
-        `;
-    } catch (error) {
-        nameEl.textContent = 'Hoppá!';
-        body.innerHTML = `<p class="lb-empty">⚠️ ${escapeHtml(error.message)}</p>`;
-    }
-};
-
-window.closePublicProfileModal = function() {
-    const modal = document.getElementById('publicProfileModal');
-    if (modal) modal.classList.remove('active');
-    document.body.style.overflow = '';
-};
-
-// Toplista vezérlők bekötése
-(function initLeaderboardControls() {
-    const sortSelector = document.getElementById('leaderboardSortSelector');
-    if (sortSelector) sortSelector.addEventListener('change', renderLeaderboard);
-
-    const refreshBtn = document.getElementById('refreshLeaderboardBtn');
-    if (refreshBtn) refreshBtn.addEventListener('click', loadLeaderboard);
-
-    const ppModal = document.getElementById('publicProfileModal');
-    if (ppModal) {
-        ppModal.addEventListener('click', (e) => {
-            if (e.target === ppModal) closePublicProfileModal();
-        });
-    }
-
-    // Publikus profil kapcsoló (Fiókom fül)
-    const ppToggle = document.getElementById('publicProfileToggle');
-    if (ppToggle) {
-        ppToggle.addEventListener('change', (e) => setPublicProfileOptIn(e.target.checked));
-    }
-
-    // "Bekapcsolom" gomb a toplista figyelmeztető sávjában
-    const noteBtn = document.getElementById('enablePublicProfileBtn');
-    if (noteBtn) {
-        noteBtn.addEventListener('click', async () => {
-            noteBtn.disabled = true;
-            await setPublicProfileOptIn(true);
-            noteBtn.disabled = false;
-            loadLeaderboard();
-        });
-    }
-})();
-
-// ======================================================
-// === ÚJ FUNKCIÓ BEJELENTŐ (TOPLISTA ANNOUNCEMENT) ===
-// ======================================================
-
-function maybeShowLeaderboardAnnouncement() {
-    const ud = JSON.parse(localStorage.getItem('userData') || 'null');
-    if (!ud) return;
-
-    const flagKey = `seen_leaderboard_announce_${ud.email}`;
-    if (localStorage.getItem(flagKey)) return;
-
-    // Ha másik eszközön már bekapcsolta, nem zaklatjuk a bejelentővel
-    if (localStorage.getItem(`public_profile_optin_${ud.email}`) === 'true') {
-        localStorage.setItem(flagKey, 'true');
-        return;
-    }
-
-    const modal = document.getElementById('featureAnnouncementModal');
-    if (!modal) return;
-
-    // Csak egyszer jelenik meg felhasználónként
-    localStorage.setItem(flagKey, 'true');
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-
-    // Konfetti a megjelenéshez (ha betöltött a canvas-confetti)
-    if (typeof confetti === 'function') {
-        setTimeout(() => {
-            confetti({ particleCount: 60, spread: 75, origin: { x: 0.3, y: 0.45 }, zIndex: 10050 });
-            confetti({ particleCount: 60, spread: 75, origin: { x: 0.7, y: 0.45 }, zIndex: 10050 });
-        }, 500);
-    }
-}
-
-window.acceptLeaderboardFeature = async function() {
-    window.dismissLeaderboardFeature();
-    showNotification('Publikus profil bekapcsolva! Irány a Toplista! 🏅', 'success');
-
-    if (typeof confetti === 'function') {
-        confetti({ particleCount: 120, spread: 100, origin: { y: 0.6 }, zIndex: 10050 });
-    }
-
-    // Megvárjuk a felhő-szinkront, hogy a betöltődő toplistán már szerepeljen
-    await setPublicProfileOptIn(true, true);
-
-    // Átváltunk a Toplista fülre, hogy rögtön lássa magát
-    const lbNavBtn = document.querySelector('.nav-item[data-tab-content="user-leaderboard-content"]');
-    if (lbNavBtn) lbNavBtn.click();
-};
-
-window.dismissLeaderboardFeature = function() {
-    const modal = document.getElementById('featureAnnouncementModal');
-    if (modal) modal.classList.remove('active');
-    document.body.style.overflow = '';
-};
-
-// 1. Modal megnyitása (JAVÍTVA: function deklarációval, hogy működjön a hívás)
-function handleDeleteUser() { 
-    const modal = document.getElementById('deleteAccountModal');
-    const input = document.getElementById('deleteConfirmationInput');
-    const btn = document.getElementById('finalDeleteBtn');
-    
-    // Reset
-    if(input) input.value = '';
-    if(btn) {
-        btn.disabled = true;
-        btn.style.opacity = '0.5';
-    }
-    
-    if(modal) modal.classList.add('active');
-    
-    // Figyeljük, hogy beírta-e a TÖRLÉS szót
-    if(input) {
-        input.oninput = function() {
-            if (this.value === 'TÖRLÉS') {
-                btn.disabled = false;
-                btn.style.opacity = '1';
-            } else {
-                btn.disabled = true;
-                btn.style.opacity = '0.5';
+    // --- Új tétel hozzáadása: mentés után a csapoló jelenet tölti ki az italt ---
+    async function celebrateNewItem(kind, values) {
+        const { label, nameField, cards, loadError } = COLLECTIONS[kind];
+        const loading = fetchCollection(kind, { markNewest: true }).catch((error) => handleApiError(error, loadError));
+        await SorUi.pour(
+            { name: values[nameField], avg: scoreAverage(values), look: SorUi.lookOf(values) },
+            {
+                // A jelenet takarásában a lista elejére lapozunk
+                land() {
+                    closeAddModal(kind);
+                    $(`user${capitalize(kind)}ClearSearch`).click();
+                    document.activeElement?.blur();
+                    openTab(userView, `user-${kind}s-content`);
+                    sortBy(kind, 'date', 'desc');
+                    window.scrollTo(0, 0);
+                },
+                target: () => cards.querySelector('.new .gl')
             }
-        }
+        );
+        if (SorUi.prefersCalm()) showSuccess(`${label} sikeresen hozzáadva!`);
+        await loading;
+        newestIndex[kind] = -1;
+        await refreshDerivedData();
+        await refreshUserData();
     }
-}
-// Ezzel biztosítjuk, hogy globálisan is elérhető maradjon (pl. onclick attribútumból)
-window.handleDeleteUser = handleDeleteUser;
 
-// 2. Modal bezárása
-window.closeDeleteModal = function() {
-    const modal = document.getElementById('deleteAccountModal');
-    if (modal) modal.classList.remove('active');
-}
-
-// 3. A tényleges törlés indítása
-window.confirmDeleteAccount = async function() {
-    const btn = document.getElementById('finalDeleteBtn');
-    const input = document.getElementById('deleteConfirmationInput');
-    
-    // Biztonsági ellenőrzés kliens oldalon is
-    if(input.value !== 'TÖRLÉS') return;
-    
-    btn.innerText = "Törlés folyamatban...";
-    setLoading(btn, true); // Feltételezve, hogy a setLoading elérhető globálisan
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ action: 'DELETE_USER' })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) throw new Error(result.error || "Szerverhiba");
-
-        // Siker!
-        window.closeDeleteModal();
-        alert("A fiókodat és minden adatodat töröltük. Viszlát! 👋");
-        
-        // Ha van ilyen függvényed a kilépéshez:
-        if (typeof switchToGuestView === 'function') {
-            switchToGuestView();
-        } else {
-            location.reload(); // Ha nincs, újratöltjük az oldalt
-        }
-
-    } catch (error) {
-        // Ha van showError függvényed:
-        if (typeof showError === 'function') {
-            showError(error.message || "A fiók törlése nem sikerült.");
-        } else {
-            alert(error.message || "A fiók törlése nem sikerült.");
-        }
-        btn.innerText = "Végleges Törlés 💣";
-    } finally {
-        // Ha van setLoading függvényed:
-        if (typeof setLoading === 'function') {
-            setLoading(btn, false);
-        }
-    }
-}
-    
-// ======================================================
-    // === ÚJ: STATISZTIKA FUNKCIÓK ===
-    // ======================================================
-
-    function setupStatistics() {
-        statTabButtons.addEventListener('click', (e) => {
-            if (e.target.tagName === 'BUTTON') {
-                const targetTab = e.target.dataset.tab;
-                switchStatTab(targetTab);
+    function initAddForm(kind) {
+        const { addAction, addError } = COLLECTIONS[kind];
+        const form = $(`add${capitalize(kind)}Form`);
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (!requireOnline()) return;
+            const restore = showBusy(form.querySelector('.auth-btn'), 'Mentés folyamatban');
+            try {
+                const values = readItemForm(kind, kind);
+                await api(addAction, values);
+                form.reset();
+                syncRateForm[kind]();
+                celebrateNewItem(kind, values);
+            } catch (error) {
+                handleApiError(error, addError);
+            } finally {
+                restore();
             }
         });
+    }
 
-}
-    // js.js (ÚJ FUNKCIÓ)
-function setupAdminRecap() {
-    const recapTabContainer = document.getElementById('admin-recap-content');
-    if (!recapTabContainer) return; // Csak akkor fut, ha létezik a konténer
+    // --- Szerkesztés ---
+    function openEditModal(kind, index) {
+        const { fields, getItems } = COLLECTIONS[kind];
+        const item = getItems()[index];
+        if (!item) return;
+        const prefix = `edit${capitalize(kind)}`;
+        $(`${prefix}Index`).value = index;
+        fields.forEach((field) => {
+            const isScore = ['Percentage', 'Look', 'Smell', 'Taste'].includes(field);
+            $(`${prefix}${field}`).value = item[apiFieldName(kind, field)] || (isScore ? 0 : '');
+        });
+        syncRateForm[prefix]();
+        openModal(`${prefix}Modal`);
+    }
 
-    const tabButtons = document.getElementById('adminRecapTabButtons');
-    const controls = document.getElementById('adminRecapControls');
-    const resultsContainer = document.getElementById('adminRecapResultsContainer');
-    
-    // 1. Belső fül váltó (Közös, Gabz, Lajos)
-    tabButtons.addEventListener('click', (e) => {
-        const clickedButton = e.target.closest('.stat-tab-btn');
-        if (!clickedButton) return;
-        
-        currentAdminRecapView = clickedButton.dataset.tab;
-        
-        // Gombok aktív állapotának frissítése
-        tabButtons.querySelectorAll('.stat-tab-btn').forEach(btn => btn.classList.remove('active'));
-        clickedButton.classList.add('active');
-        
-        // Eredmény törlése váltáskor
-        resultsContainer.innerHTML = '<p class="recap-placeholder">Válassz egy időszakot a kezdéshez.</p>';
+    function closeEditModal(kind) {
+        closeModal(`edit${capitalize(kind)}Modal`);
+        $(`edit${capitalize(kind)}Form`).reset();
+    }
+
+    function initEditForm(kind) {
+        const { label, editAction, reload } = COLLECTIONS[kind];
+        const prefix = `edit${capitalize(kind)}`;
+        $(`${prefix}Form`).addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const submitBtn = e.target.querySelector('.auth-btn');
+            setLoading(submitBtn, true);
+            try {
+                await api(editAction, {
+                    index: parseInt($(`${prefix}Index`).value, 10),
+                    ...readItemForm(kind, prefix)
+                });
+                showSuccess(`${label} sikeresen módosítva!`);
+                closeEditModal(kind);
+                reload();
+            } catch (error) {
+                showError(error.message || 'Nem sikerült módosítani.');
+            } finally {
+                setLoading(submitBtn, false);
+            }
+        });
+    }
+
+    window.openEditBeerModal = (index) => openEditModal('beer', index);
+    window.closeEditBeerModal = () => closeEditModal('beer');
+    window.openEditDrinkModal = (index) => openEditModal('drink', index);
+    window.closeEditDrinkModal = () => closeEditModal('drink');
+
+    window.openAddModal = function (type) {
+        closeFabMenu();
+        openModal(`add${capitalize(type)}Modal`);
+    };
+    window.closeAddModal = (type) => closeModal(`add${capitalize(type)}Modal`);
+
+    // --- Teljes adatlap ---
+    const viewGlass = {
+        beer: SorUi.vessel(document.querySelector('#viewBeerModal [data-vessel]')),
+        drink: SorUi.vessel(document.querySelector('#viewDrinkModal [data-vessel]'))
+    };
+    let viewedIndex = -1;
+
+    document.querySelectorAll('[data-view-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+            const { kind, viewAction } = button.dataset;
+            closeModal(`view${capitalize(kind)}Modal`);
+            if (viewAction === 'edit') openEditModal(kind, viewedIndex);
+            else window[`deleteUser${capitalize(kind)}`](viewedIndex);
+        });
     });
 
-    // 2. Időszak gomb (Heti, Havi...)
-    controls.addEventListener('click', (e) => {
-        const button = e.target.closest('.recap-btn');
-        if (!button) return;
-        
-        const period = button.dataset.period;
-        // Átadjuk a gombot és a periódust az új generáló funkciónak
-        handleAdminRecapGenerate(period, button);
+    function openViewModal(kind, index) {
+        const { nameField, percentageField, getItems } = COLLECTIONS[kind];
+        const item = getItems()[index];
+        if (!item) return;
+
+        const prefix = `view${capitalize(kind)}`;
+        const texts = {
+            Name: item[nameField],
+            Type: item.type || 'N/A',
+            Location: item.location || '-',
+            Percentage: item[percentageField] ? `${formatNumber(item[percentageField])}%` : '-',
+            Date: formatDate(item.date, '-'),
+            Look: formatNumber(item.look || 0),
+            Smell: formatNumber(item.smell || 0),
+            Taste: formatNumber(item.taste || 0),
+            Total: formatNumber(item.totalScore || 0),
+            Avg: formatNumber(item.avg, 2)
+        };
+        if (kind === 'drink') texts.Category = item.category || 'N/A';
+        Object.entries(texts).forEach(([field, text]) => ($(`${prefix}${field}`).textContent = text));
+
+        viewedIndex = index;
+        const look = SorUi.lookOf(item);
+        viewGlass[kind](toNumber(item.avg), look);
+        $(`${prefix}Modal`).querySelector('canvas').dataset.fruit = SorUi.LOOKS[look].fruit || '';
+        ['Look', 'Smell', 'Taste'].forEach((field) => {
+            const bar = $(`${prefix}${field}Bar`);
+            bar.style.setProperty('--w', `${toNumber(item[field.toLowerCase()]) * 10}%`);
+            bar.style.setProperty('--c', SorUi.tintOf(look));
+        });
+
+        const notes = String(item.notes || '').trim();
+        $(`${prefix}Notes`).innerHTML = escapeHtml(notes).replace(/\n/g, '<br>');
+        $(`${prefix}NotesSection`).style.display = notes ? 'block' : 'none';
+        openModal(`${prefix}Modal`);
+    }
+
+    window.openViewBeerModal = (index) => openViewModal('beer', index);
+    window.closeViewBeerModal = () => closeModal('viewBeerModal');
+    window.openViewDrinkModal = (index) => openViewModal('drink', index);
+    window.closeViewDrinkModal = () => closeModal('viewDrinkModal');
+
+    // ============================================================
+    // FEJLÉC
+    // ============================================================
+
+    function updateHeaderStats(kind) {
+        const items = COLLECTIONS[kind].getItems();
+        const [countId, avgId] =
+            kind === 'beer' ? ['headerBeerCount', 'headerAvgScore'] : ['headerDrinkCount', 'headerDrinkAvgScore'];
+        $(countId).textContent = items.length;
+        $(avgId).textContent = items.length ? formatNumber(averageOf(items), 2) : '0,0';
+    }
+
+    function updateStreakDisplay() {
+        const streak = getUserData()?.streak;
+        if (!streak) return;
+        $('headerStreakCount').textContent = streak.current;
+        document.querySelector('.streak-container')?.classList.toggle('streak-inactive', !(streak.current > 0));
+    }
+
+    function updateHeaderBadge() {
+        const badge = getUserData()?.badge;
+        const welcome = $('userWelcomeMessage');
+        welcome.querySelector('.user-badge-display')?.remove();
+        if (!badge) return;
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'user-badge-display';
+        badgeEl.textContent = badge;
+        welcome.appendChild(badgeEl);
+    }
+
+    const userHeader = $('userHeader');
+    const headerToggleBtn = $('headerToggleBtn');
+
+    function setHeaderCollapsed(collapsed) {
+        userHeader.classList.toggle('manual-collapsed', collapsed);
+        headerToggleBtn.classList.toggle('rotated', collapsed);
+        localStorage.setItem('headerCollapsedPreference', collapsed);
+    }
+
+    headerToggleBtn.addEventListener('click', () => {
+        setHeaderCollapsed(!userHeader.classList.contains('manual-collapsed'));
+        syncSettingsToCloud();
     });
-}
+    if (localStorage.getItem('headerCollapsedPreference') === 'true') setHeaderCollapsed(true);
 
-    function switchStatTab(tabName) {
-        statTabButtons.querySelectorAll('.stat-tab-btn').forEach(btn => {
-            btn.classList.toggle('active', btn.dataset.tab === tabName);
+    // ============================================================
+    // SAJÁT LISTÁK: KIRAJZOLÁS, RENDEZÉS, KERESÉS
+    // ============================================================
+
+    const actionButtons = (kind, { originalIndex }) => {
+        const Kind = capitalize(kind);
+        return `
+            <button type="button" class="icb view-btn" onclick="openView${Kind}Modal(${originalIndex})" title="Teljes adat" aria-label="Teljes adat">${SorUi.icon('eye')}</button>
+            <button type="button" class="icb edit-btn" onclick="openEdit${Kind}Modal(${originalIndex})" title="Szerkesztés" aria-label="Szerkesztés">${SorUi.icon('edit')}</button>
+            <button type="button" class="icb delete-btn-mini" onclick="deleteUser${Kind}(${originalIndex})" title="Törlés" aria-label="Törlés">${SorUi.icon('trash')}</button>`;
+    };
+
+    function rowHtml(kind, item) {
+        const { nameField, percentageField } = COLLECTIONS[kind];
+        const drinkCells = `<td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.type)}</td>`;
+        return `
+            <tr class="${item.originalIndex === newestIndex[kind] ? 'new' : ''}">
+                <td class="cell-nowrap">${formatDate(item.date, 'N/A')}</td>
+                <td class="cell-name">${escapeHtml(item[nameField])}</td>
+                ${kind === 'drink' ? drinkCells : ''}
+                <td>${escapeHtml(item.location)}</td>
+                <td>${item[percentageField] ? `${escapeHtml(formatNumber(item[percentageField]))}%` : '-'}</td>
+                <td>${escapeHtml(formatNumber(item.look || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.smell || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.taste || 0))}</td>
+                <td>${escapeHtml(formatNumber(item.totalScore || 0))}</td>
+                <td class="average-cell">${formatNumber(scoreAverage(item), 2)}</td>
+                <td class="action-buttons-cell">${actionButtons(kind, item)}</td>
+            </tr>`;
+    }
+
+    // Az egész kártya kattintható, és a teljes adatlapot nyitja meg
+    function cardHtml(kind, item) {
+        const { nameField, categoryField, percentageField } = COLLECTIONS[kind];
+        const look = SorUi.lookOf(item);
+        const average = scoreAverage(item);
+        const details = [
+            item[categoryField],
+            item[percentageField] ? `${formatNumber(item[percentageField])}%` : ''
+        ].filter(Boolean);
+        return `
+            <article class="brew ${item.originalIndex === newestIndex[kind] ? 'new' : ''}" style="--c: ${SorUi.tintOf(look)}">
+                <button type="button" class="view-btn" onclick="openView${capitalize(kind)}Modal(${item.originalIndex})">${escapeHtml(item[nameField])}</button>
+                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(item.location || formatDate(item.date, ''))}</small>
+                <span class="num">${formatNumber(average, 1)}</span>
+                ${SorUi.glass(average, look)}
+            </article>`;
+    }
+
+    function renderCollection(kind, items) {
+        const { tableBody, cards, colspan, emptyText, limitText, getItems } = COLLECTIONS[kind];
+        const isTable = getViewMode() === 'table';
+        const limitSetting = localStorage.getItem('preferredListLimit') || '50';
+        const limit = limitSetting === 'all' ? items.length : parseInt(limitSetting, 10);
+        const inTable = (className, text) => `<tr><td colspan="${colspan}" class="${className}">${text}</td></tr>`;
+        const inCards = (className, text) => `<p class="${className}">${text}</p>`;
+        const wrap = isTable ? inTable : inCards;
+
+        let html = items
+            .slice(0, limit)
+            .map((item) => (isTable ? rowHtml : cardHtml)(kind, item))
+            .join('');
+        if (items.length === 0) {
+            html = wrap(
+                isTable ? 'no-results' : 'empty',
+                getItems().length ? 'Erre a keresésre nincs találat.' : emptyText
+            );
+        } else if (items.length > limit) {
+            html += wrap('list-limit-info', `...és még ${items.length - limit} db ${limitText}`);
+        }
+        // Csak a látható nézetet rajzoljuk ki
+        tableBody.innerHTML = isTable ? html : '';
+        cards.innerHTML = isTable ? '' : html;
+    }
+
+    // --- Rendezés ---
+    // Alapból a legújabb van elöl
+    const NEWEST_FIRST = { column: 'date', direction: 'desc', dataType: 'date' };
+    const currentSort = { beer: NEWEST_FIRST, drink: NEWEST_FIRST };
+
+    const SORT_VALUE = {
+        number: toNumber,
+        date: (value) => parseBeerDate(value)?.getTime() ?? 0,
+        string: (value) => String(value ?? '').toLowerCase()
+    };
+
+    function sortItems(kind, items) {
+        const sort = currentSort[kind];
+        const getValue = SORT_VALUE[sort.dataType] || SORT_VALUE.string;
+        const sign = sort.direction === 'asc' ? 1 : -1;
+        return [...items].sort((a, b) => {
+            const valueA = getValue(a[sort.column]);
+            const valueB = getValue(b[sort.column]);
+            if (valueA === valueB) return sign * (a.originalIndex - b.originalIndex); // egyformáknál a rögzítés sorrendje
+            return valueA < valueB ? -sign : sign;
         });
-        statPanes.forEach(pane => {
-            pane.classList.toggle('active', pane.id === `${tabName}-stats`);
+    }
+
+    // A teljes lista az aktuális keresés és rendezés szerint
+    function renderSortedCollection(kind) {
+        renderCollection(kind, sortItems(kind, findMatches(kind, getSearchTerm(kind))));
+    }
+
+    function initTableSorting(kind) {
+        const { pane, sortSelect } = COLLECTIONS[kind];
+        const headers = pane.querySelectorAll('.sortable');
+        const markSorted = () => {
+            const { column, direction } = currentSort[kind];
+            headers.forEach((header) => {
+                header.classList.toggle('sort-asc', header.dataset.sort === column && direction === 'asc');
+                header.classList.toggle('sort-desc', header.dataset.sort === column && direction === 'desc');
+            });
+            sortSelect.value = `${column}:${direction}`;
+            if (!sortSelect.value) sortSelect.value = 'custom'; // olyan oszlop, ami a legördülőben nincs benne
+        };
+        headers.forEach((header) => {
+            header.addEventListener('click', () => {
+                const { sort: column, type: dataType } = header.dataset;
+                const previous = currentSort[kind];
+                const direction = previous.column === column && previous.direction === 'asc' ? 'desc' : 'asc';
+                currentSort[kind] = { column, direction, dataType };
+                markSorted();
+                renderSortedCollection(kind);
+            });
+        });
+        sortSelect.addEventListener('change', () => sortBy(kind, ...sortSelect.value.split(':')));
+        markSorted();
+    }
+
+    // Rendezés kívülről: a táblázat fejlécét nyomja meg, amíg a kért irányba nem áll
+    function sortBy(kind, column, direction) {
+        const header = COLLECTIONS[kind].pane.querySelector(`.sortable[data-sort="${column}"]`);
+        while (!header.classList.contains(`sort-${direction}`)) header.click();
+    }
+
+    // --- Keresés (saját listák és az admin lista is ezt használja) ---
+    const matchesTerm = (item, fields, term) =>
+        fields.some((field) =>
+            String(item[field] ?? '')
+                .toLowerCase()
+                .includes(term)
+        );
+
+    const getSearchTerm = (kind) =>
+        $(`user${capitalize(kind)}SearchInput`)
+            .value.trim()
+            .toLowerCase();
+
+    function findMatches(kind, term) {
+        const { nameField, categoryField, getItems } = COLLECTIONS[kind];
+        if (!term) return getItems();
+        return getItems().filter((item) => matchesTerm(item, [nameField, categoryField, 'location', 'notes'], term));
+    }
+
+    function highlightSearchTerm(text, searchTerm) {
+        if (!searchTerm) return escapeHtml(text);
+        const pattern = new RegExp(`(${searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
+        // A zárójeles minta miatt a találatok a páratlan indexekre kerülnek
+        return String(text ?? '')
+            .split(pattern)
+            .map((part, i) => (i % 2 ? `<mark>${escapeHtml(part)}</mark>` : escapeHtml(part)))
+            .join('');
+    }
+
+    function suggestionHtml({ text, icon, typeLabel }, searchTerm, isSelected = false) {
+        return `
+            <div class="suggestion-item ${isSelected ? 'selected' : ''}" data-text="${escapeHtml(text)}">
+                ${SorUi.icon(icon)}
+                <span class="suggestion-text">${highlightSearchTerm(text, searchTerm)}</span>
+                <span class="suggestion-type">${escapeHtml(typeLabel)}</span>
+            </div>`;
+    }
+
+    function initUserSearch(kind) {
+        const { nameField, categoryField, getItems } = COLLECTIONS[kind];
+        const prefix = `user${capitalize(kind)}`;
+        const input = $(`${prefix}SearchInput`);
+        const clearBtn = $(`${prefix}ClearSearch`);
+        const suggestionsBox = $(`${prefix}Suggestions`);
+        const infoBox = $(`${prefix}ResultsInfo`);
+
+        const update = () => {
+            const term = getSearchTerm(kind);
+            const total = getItems().length;
+            const matches = findMatches(kind, term);
+
+            clearBtn.style.display = term ? 'grid' : 'none';
+            infoBox.style.color = term && !matches.length ? 'var(--danger)' : '';
+            if (!term) infoBox.textContent = '';
+            else if (matches.length) infoBox.textContent = `${matches.length} találat ${total} tételből`;
+            else infoBox.textContent = `Nincs találat erre: ${term}`;
+
+            const hasSuggestions = Boolean(term) && matches.length > 0;
+            if (hasSuggestions) {
+                suggestionsBox.innerHTML = matches
+                    .slice(0, 5)
+                    .map((item) => ({ text: item[nameField], icon: 'find', typeLabel: item[categoryField] }))
+                    .map((suggestion) => suggestionHtml(suggestion, term))
+                    .join('');
+            }
+            suggestionsBox.style.display = hasSuggestions ? 'block' : 'none';
+            renderSortedCollection(kind);
+        };
+
+        input.addEventListener('input', update);
+        input.addEventListener('focus', () => {
+            if (input.value.trim() && suggestionsBox.children.length) suggestionsBox.style.display = 'block';
+        });
+        input.addEventListener('blur', () => setTimeout(() => (suggestionsBox.style.display = 'none'), 200));
+        clearBtn.addEventListener('click', () => {
+            input.value = '';
+            input.focus();
+            update();
+        });
+        suggestionsBox.addEventListener('mousedown', (e) => {
+            const item = e.target.closest('.suggestion-item');
+            if (!item) return;
+            e.preventDefault(); // a mező ne veszítse el a fókuszt
+            input.value = item.dataset.text;
+            update();
+            suggestionsBox.style.display = 'none';
         });
     }
 
-    function destroyAllCharts() {
-        Object.values(charts).forEach(chart => chart.destroy());
-        charts = {};
+    // ============================================================
+    // GRAFIKONOK
+    // ============================================================
+
+    const charts = {}; // canvas id → Chart példány
+
+    function destroyChart(canvasId) {
+        charts[canvasId]?.destroy();
+        delete charts[canvasId];
     }
 
-    function renderAllCharts(beers) {
-        destroyAllCharts(); // Előző grafikonok törlése újrarajzolás előtt
-
-        const gabzBeers = beers.filter(b => b.ratedBy === 'admin1');
-        const lajosBeers = beers.filter(b => b.ratedBy === 'admin2');
-
-        // Közös statisztikák
-        renderKpis('common', beers);
-        renderTypeChart('common-type-chart', 'Sörök típus szerint (Közös)', beers);
-        renderScoreDistributionChart('common-score-dist-chart', 'Pontszámok eloszlása (Közös)', beers);
-        renderMonthlyAverageChart('common-monthly-avg-chart', 'Havi átlagpontszám alakulása (Közös)', beers);
-
-        // Gabz statisztikák
-        renderKpis('gabz', gabzBeers);
-        renderTypeChart('gabz-type-chart', 'Sörök típus szerint (Gabz)', gabzBeers);
-        renderScoreDistributionChart('gabz-score-dist-chart', 'Pontszámok eloszlása (Gabz)', gabzBeers);
-
-        // Lajos statisztikák
-        renderKpis('lajos', lajosBeers);
-        renderTypeChart('lajos-type-chart', 'Sörök típus szerint (Lajos)', lajosBeers);
-        renderScoreDistributionChart('lajos-score-dist-chart', 'Pontszámok eloszlása (Lajos)', lajosBeers);
+    // Az előző példányt mindig megsemmisíti, így nem halmozódnak a grafikonok a memóriában
+    function drawChart(canvasId, { type, labels, dataset, options = {} }) {
+        destroyChart(canvasId);
+        if (typeof Chart === 'undefined') return;
+        charts[canvasId] = new Chart($(canvasId).getContext('2d'), {
+            type,
+            data: { labels, datasets: [dataset] },
+            options: { responsive: true, maintainAspectRatio: false, locale: 'hu-HU', ...options }
+        });
     }
 
-    function renderKpis(prefix, beers) {
+    // A grafikonok az oldal aktuális (világos vagy sötét) színeit használják
+    const themeColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();
+    const CHART_COLORS = ['#ffb81c', '#cf2342', '#8fa0ff', '#5ec2b0', '#ee7a12', '#8b2f6b', '#a89284'];
+    const CHART_BLUE = '#6f82ff';
+
+    // A legnagyobb kategóriák, a maradék "Egyéb" néven összevonva
+    function topWithOthers(entries, limit) {
+        const top = entries.slice(0, limit);
+        const others = sumBy(entries.slice(limit), ([, count]) => count);
+        return others > 0 ? [...top, ['Egyéb', others]] : top;
+    }
+
+    const labelsOf = (entries) => entries.map(([label]) => label);
+    const valuesOf = (entries) => entries.map(([, value]) => value);
+    const sortedEntries = (counts) => Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : 1));
+
+    const axisTicks = () => ({ color: themeColor('mut'), font: { family: 'Figtree', size: 13 } });
+    const HIDDEN_LEGEND = { legend: { display: false } };
+    const sideLegend = () => ({
+        legend: {
+            position: 'right',
+            labels: { ...axisTicks(), color: themeColor('ink'), usePointStyle: true, padding: 14 }
+        }
+    });
+    const gridAxis = (extra = {}) => ({
+        grid: { color: themeColor('line') },
+        border: { display: false },
+        // nulláról induló tengelyen darabszám van: ott csak egész osztások kellenek
+        ticks: { ...axisTicks(), maxTicksLimit: 6, precision: extra.beginAtZero ? 0 : undefined },
+        ...extra
+    });
+    const plainAxis = (ticks = {}) => ({
+        grid: { display: false },
+        border: { display: false },
+        ticks: { ...axisTicks(), ...ticks }
+    });
+    const radarAxis = () => ({
+        min: 0,
+        max: 10,
+        angleLines: { color: themeColor('line') },
+        grid: { color: themeColor('line') },
+        pointLabels: { color: themeColor('ink'), font: { family: 'Figtree', size: 14, weight: 600 } },
+        ticks: { ...axisTicks(), stepSize: 2, backdropColor: 'transparent' }
+    });
+    const doughnutDataset = (data) => ({
+        data,
+        backgroundColor: CHART_COLORS,
+        borderColor: themeColor('soft'), // vékony hézag a szeletek között
+        borderWidth: 3
+    });
+    const WEEKDAYS = ['Hét', 'Kedd', 'Sze', 'Csüt', 'Pén', 'Szo', 'Vas'];
+    const monthLabel = (month) => new Date(`${month}-02`).toLocaleString('hu-HU', { year: 'numeric', month: 'short' });
+    const lineStyle = (color) => ({
+        borderColor: color,
+        backgroundColor: `${color}33`,
+        borderWidth: 4,
+        pointRadius: 5,
+        pointHoverRadius: 8,
+        pointBackgroundColor: color,
+        fill: true,
+        tension: 0.35
+    });
+
+    // ============================================================
+    // SAJÁT STATISZTIKÁK
+    // ============================================================
+
+    window.switchStatsSubTab = function (tabName) {
+        document.querySelectorAll('.stats-sub-btn').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.statsTab === tabName);
+        });
+        document.querySelectorAll('.stats-sub-pane').forEach((pane) => {
+            pane.classList.toggle('active', pane.id === `stats-sub-${tabName}`);
+        });
+        if (tabName === 'consumption') setTimeout(renderConsumptionStats, 50);
+    };
+
+    function getScopedItems(scope) {
+        if (scope === 'beer') return [...currentUserBeers];
+        if (scope === 'drink') return [...currentUserDrinks];
+        return [...currentUserBeers, ...currentUserDrinks];
+    }
+
+    const maxBy = (items, getValue) =>
+        items.reduce((best, item) => (best === null || getValue(item) > getValue(best) ? item : best), null);
+
+    function updateMyStatistics() {
+        const items = getScopedItems($('statsScopeFilter').value);
+        const setText = (id, text) => ($(id).textContent = text);
+
+        const withAbv = items.filter((item) => itemAbv(item) > 0);
+        const averageAbv = withAbv.length ? sumBy(withAbv, itemAbv) / withAbv.length : 0;
+        const average = averageOf(items);
+
+        setText('statTotalCount', items.length);
+        setText('statTotalAvg', formatNumber(average, 2));
+        setText('statAvgAbv', `${formatNumber(averageAbv, 1)}%`);
+        renderStatHighlights(items);
+        if (items.length === 0) return;
+
+        const strongest = maxBy(withAbv, itemAbv);
+        const weakest = maxBy(withAbv, (item) => -itemAbv(item));
+        setText('statStrongest', strongest ? itemName(strongest) : '-');
+        setText('statStrongestVal', `${formatNumber(strongest ? itemAbv(strongest) : 0)}%`);
+        setText('statWeakest', weakest ? itemName(weakest) : '-');
+        setText('statWeakestVal', `${formatNumber(weakest ? itemAbv(weakest) : 0)}%`);
+
+        const [topLocation, topLocationCount] =
+            rankedCounts(
+                items.filter((item) => item.location),
+                (item) => item.location
+            )[0] || [];
+        setText('statTopLocation', topLocation || '-');
+        setText('statTopLocationCount', topLocation ? `${topLocationCount} db` : '');
+
+        const best = maxBy(items, (item) => toNumber(item.avg));
+        setText('statHighScoreName', itemName(best));
+        setText('statHighScoreVal', `${formatNumber(best.avg, 1)} pont`);
+
+        const bestLook = maxBy(items, (item) => toNumber(item.look));
+        const bestTaste = maxBy(items, (item) => toNumber(item.taste));
+        setText('statBestLook', `${itemName(bestLook)} (${formatNumber(bestLook.look)})`);
+        setText('statBestTaste', `${itemName(bestTaste)} (${formatNumber(bestTaste.taste)})`);
+
+        renderMyStatsCharts(items, average, averageAbv);
+    }
+
+    // Egy vízszintes sáv: felirat, kitöltés (0–1), érték
+    const barRow = ({ label, fill, value, color = '#ffb81c' }, i) => `
+        <div class="hb"><span title="${escapeHtml(label)}">${escapeHtml(label)}</span>
+            <div class="tube"><i style="--w: ${fill * 100}%; --c: ${color}; --i: ${i}"></i></div><b>${value}</b></div>`;
+
+    // Kiemelt mondat a kedvenc típusról, átlagpont típusonként, és a három érzék pohara
+    function renderStatHighlights(items) {
+        const typeOf = (item) => item.category || item.type || 'Egyéb';
+        const types = rankedCounts(items, typeOf).map(([name, count]) => {
+            const ofType = items.filter((item) => typeOf(item) === name);
+            return { name, count, average: averageOf(ofType), look: SorUi.lookOf(ofType[0]) };
+        });
+        // Kevés kóstolásból még nem lehet kedvenc, ha van gyakoribb típus is
+        const favorite = maxBy(
+            types.filter(({ count }) => count >= Math.min(3, types[0].count)),
+            ({ average }) => average
+        );
+        $('statLead').innerHTML = favorite
+            ? `<h2>A kedvenced: ${escapeHtml(favorite.name)}, átlagosan ${formatNumber(favorite.average, 1)} pont.</h2>
+               ${SorUi.glass(favorite.average, favorite.look)}`
+            : '<h2>Értékeld az első italod, és itt megjelenik az ízlésed.</h2>';
+        $('statTypeBars').innerHTML = types
+            .slice(0, 7)
+            .sort((a, b) => b.average - a.average)
+            .map(({ name, average, look }) => ({
+                label: name,
+                fill: average / 10,
+                value: formatNumber(average, 1),
+                color: SorUi.tintOf(look)
+            }))
+            .map(barRow)
+            .join('');
+
+        const mainLook = types.length ? types[0].look : 'Lager';
+        $('statSenses').innerHTML = SENSES.map(({ field, label }) => {
+            const average = items.length ? sumBy(items, (item) => toNumber(item[field])) / items.length : 0;
+            return `<div>${SorUi.glass(average, mainLook, { form: 'pint' })}<b>${formatNumber(average, 1)}</b>${label}</div>`;
+        }).join('');
+    }
+
+    const SENSES = [
+        { field: 'look', label: 'Külalak' },
+        { field: 'smell', label: 'Illat' },
+        { field: 'taste', label: 'Íz' }
+    ];
+
+    function renderMyStatsCharts(items, average, averageAbv) {
+        const categories = topWithOthers(
+            rankedCounts(items, (item) => item.category || item.type || 'Egyéb'),
+            6
+        );
+        drawChart('statCategoryChart', {
+            type: 'doughnut',
+            labels: labelsOf(categories),
+            dataset: doughnutDataset(valuesOf(categories)),
+            options: { cutout: '58%', plugins: sideLegend() }
+        });
+
+        const dates = items.map((item) => parseBeerDate(item.date)).filter(Boolean);
+        const months = sortedEntries(countBy(dates, (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`));
+        drawChart('statActivityChart', {
+            type: 'line',
+            labels: labelsOf(months).map(monthLabel),
+            dataset: { label: 'Kóstolás', data: valuesOf(months), ...lineStyle('#ffb81c') },
+            options: { scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() }, plugins: HIDDEN_LEGEND }
+        });
+
+        const dayCounts = Array(7).fill(0); // hétfőtől vasárnapig
+        dates.forEach((date) => dayCounts[(date.getDay() + 6) % 7]++);
+        drawChart('statDayChart', {
+            type: 'bar',
+            labels: WEEKDAYS,
+            dataset: { label: 'Kóstolás', data: dayCounts, backgroundColor: '#ffb81c', borderRadius: 10 },
+            options: { scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() }, plugins: HIDDEN_LEGEND }
+        });
+
+        const averageField = (field) => sumBy(items, (item) => toNumber(item[field])) / items.length;
+        drawChart('statRadarChart', {
+            type: 'radar',
+            labels: [...SENSES.map(({ label }) => label), 'Alkohol', 'Összhatás'],
+            dataset: {
+                label: 'Átlagos értékelésed',
+                data: [...SENSES.map(({ field }) => averageField(field)), Math.min(averageAbv, 10), average].map(
+                    (value) => Number(value.toFixed(2))
+                ),
+                ...lineStyle(CHART_BLUE)
+            },
+            options: { scales: { r: radarAxis() }, plugins: HIDDEN_LEGEND }
+        });
+    }
+
+    // 1 egység = 10 g tiszta alkohol (1 dl = 100 ml, az alkohol sűrűsége 0,789 g/ml)
+    const alcoholUnits = ({ totalDl, abv }) => (totalDl * abv * 0.789) / 10;
+
+    function renderConsumptionStats() {
+        const entries = currentConsEntries;
+        $('statConsGlasses').textContent = sumBy(entries, (entry) => entry.qty);
+        $('statConsDl').textContent = sumBy(entries, (entry) => entry.totalDl);
+        $('statConsUnits').textContent = formatNumber(sumBy(entries, alcoholUnits), 1);
+
+        ['statConsTopChart', 'statConsTrendChart', 'statConsScatterChart'].forEach(destroyChart);
+        if (entries.length === 0) return;
+
+        const beersById = new Map(currentUserBeers.map((beer) => [beer.id, beer]));
+        const consumptions = Object.entries(currentConsMap);
+
+        // Top 5 leggyakrabban ivott sör
+        const glassesByBeer = {};
+        consumptions.forEach(([beerId, { count }]) => {
+            const name = beersById.get(beerId)?.beerName || beerId.split('-')[1] || 'Ismeretlen';
+            glassesByBeer[name] = (glassesByBeer[name] || 0) + count;
+        });
+        const top5 = Object.entries(glassesByBeer)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 5);
+        if (top5.length > 0) {
+            drawChart('statConsTopChart', {
+                type: 'bar',
+                labels: labelsOf(top5),
+                dataset: {
+                    label: 'Pohár',
+                    data: valuesOf(top5),
+                    backgroundColor: '#ffb81c',
+                    borderRadius: 10
+                },
+                options: {
+                    indexAxis: 'y',
+                    scales: { x: gridAxis({ beginAtZero: true }), y: plainAxis() },
+                    plugins: HIDDEN_LEGEND
+                }
+            });
+        }
+
+        // Heti trend
+        const dlByWeek = {};
+        entries.forEach((entry) => {
+            const date = parseBeerDate(entry.date);
+            if (!date) return;
+            const key = `${date.getFullYear()}-W${pad2(weekOfYear(date))}`;
+            dlByWeek[key] = (dlByWeek[key] || 0) + entry.totalDl;
+        });
+        const weeks = sortedEntries(dlByWeek);
+        if (weeks.length > 0) {
+            drawChart('statConsTrendChart', {
+                type: 'line',
+                labels: labelsOf(weeks).map((week) => `${Number(week.split('-W')[1])}. hét`),
+                dataset: { label: 'dl', data: valuesOf(weeks), ...lineStyle('#ee7a12') },
+                options: {
+                    scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxTicksLimit: 8 }) },
+                    plugins: HIDDEN_LEGEND
+                }
+            });
+        }
+
+        // Értékelés és fogyasztás összevetése
+        const points = consumptions
+            .filter(([beerId]) => beersById.has(beerId))
+            .map(([beerId, { count }]) => {
+                const beer = beersById.get(beerId);
+                return { x: toNumber(beer.avg), y: count, label: beer.beerName };
+            });
+        if (points.length > 0) {
+            const axisTitle = (text) => ({ display: true, text, color: themeColor('mut') });
+            drawChart('statConsScatterChart', {
+                type: 'scatter',
+                dataset: {
+                    label: 'Sörök',
+                    data: points,
+                    backgroundColor: '#ffb81cb3',
+                    pointRadius: 8,
+                    pointHoverRadius: 11
+                },
+                options: {
+                    scales: {
+                        x: gridAxis({ title: axisTitle('Átlagpont') }),
+                        y: gridAxis({ title: axisTitle('Poharak száma'), beginAtZero: true })
+                    },
+                    plugins: {
+                        ...HIDDEN_LEGEND,
+                        tooltip: {
+                            callbacks: {
+                                label: ({ raw }) => `${raw.label}: ${formatNumber(raw.x)} pont, ${raw.y} pohár`
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    // ============================================================
+    // ADMIN: SÖRLISTA, KERESŐ, STATISZTIKA
+    // ============================================================
+
+    const RATER_NAMES = { admin1: 'Gabz', admin2: 'Lajos' };
+    const RATER_KEYS = { gabz: 'admin1', lajos: 'admin2' }; // fül neve → értékelő azonosítója
+    const beersOfTab = (tab) =>
+        RATER_KEYS[tab] ? beersData.filter((beer) => beer.ratedBy === RATER_KEYS[tab]) : beersData;
+
+    function loadAdminData() {
+        $('userCount').textContent = usersData.length;
+        $('beerCount').textContent = beersData.length;
+        applyAdminSearch();
+        renderAdminCharts();
+    }
+
+    const liveSearchInput = $('liveSearchInput');
+    const clearSearchBtn = $('clearSearch');
+    const searchSuggestions = $('searchSuggestions');
+    const searchResultsInfo = $('searchResultsInfo');
+    let selectedSuggestionIndex = -1;
+
+    function applyAdminSearch() {
+        const searchTerm = liveSearchInput.value.trim();
+        const term = searchTerm.toLowerCase();
+        clearSearchBtn.style.display = term ? 'grid' : 'none';
+
+        filteredBeers = beersData;
+        if (term) {
+            const nameMatches = (beer) => matchesTerm(beer, ['beerName'], term);
+            filteredBeers = beersData
+                .filter((beer) => matchesTerm(beer, ['beerName', 'type', 'location', 'ratedBy'], term))
+                .sort((a, b) => nameMatches(b) - nameMatches(a)); // név szerinti találat előre
+        }
+
+        renderBeerTable(searchTerm);
+        updateIndexedAverage();
+
+        const total = beersData.length;
+        const found = filteredBeers.length;
+        if (!term) searchResultsInfo.textContent = `${total} sör összesen`;
+        else if (!found) searchResultsInfo.textContent = `Nincs találat erre: ${searchTerm}`;
+        else searchResultsInfo.textContent = `${found} találat ${total} sörből`;
+        searchResultsInfo.style.color = term && !found ? 'var(--danger)' : '';
+    }
+
+    function renderBeerTable(searchTerm) {
+        const emptyText = searchTerm
+            ? `Nincs ilyen sör: ${escapeHtml(searchTerm)}`
+            : 'Nincsenek sörök az adatbázisban.';
+        $('beerTableBody').innerHTML =
+            filteredBeers
+                .map(
+                    (beer) => `
+                <tr>
+                    <td class="cell-nowrap">${formatDate(beer.date, 'N/A')}</td>
+                    <td class="cell-name">${escapeHtml(beer.beerName)}</td>
+                    <td>${escapeHtml(beer.location)}</td>
+                    <td>${escapeHtml(formatNumber(beer.beerPercentage || 0))}%</td>
+                    <td>${escapeHtml(formatNumber(beer.look || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.smell || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.taste || 0))}</td>
+                    <td>${escapeHtml(formatNumber(beer.totalScore || 0))}</td>
+                    <td class="average-cell">${formatNumber(beer.avg, 2)}</td>
+                    <td>${escapeHtml(RATER_NAMES[beer.ratedBy] || beer.ratedBy)}</td>
+                </tr>`
+                )
+                .join('') || `<tr><td colspan="10" class="no-results">${emptyText}</td></tr>`;
+    }
+
+    function updateIndexedAverage() {
+        const rated = (filteredBeers.length ? filteredBeers : beersData).filter((beer) => toNumber(beer.avg) > 0);
+        $('indexedAverage').textContent = rated.length ? formatNumber(averageOf(rated), 2) : 0;
+    }
+
+    const ADMIN_SUGGESTION_TYPES = [
+        ['beerName', 'beer', 'Sör neve'],
+        ['type', 'drink', 'Típus'],
+        ['location', 'pin', 'Hely'],
+        ['ratedBy', 'user', 'Értékelő']
+    ];
+
+    function showSearchSuggestions() {
+        const searchTerm = liveSearchInput.value.trim();
+        const term = searchTerm.toLowerCase();
+        const suggestions = new Map();
+        if (term) {
+            beersData.forEach((beer) => {
+                ADMIN_SUGGESTION_TYPES.forEach(([field, icon, typeLabel]) => {
+                    const text = beer[field];
+                    if (!suggestions.has(text) && matchesTerm(beer, [field], term)) {
+                        suggestions.set(text, { text, icon, typeLabel });
+                    }
+                });
+            });
+        }
+        if (suggestions.size === 0) return hideSearchSuggestions();
+
+        searchSuggestions.innerHTML = [...suggestions.values()]
+            .slice(0, 6)
+            .map((suggestion, i) => suggestionHtml(suggestion, searchTerm, i === selectedSuggestionIndex))
+            .join('');
+        searchSuggestions.style.display = 'block';
+    }
+
+    function hideSearchSuggestions() {
+        searchSuggestions.style.display = 'none';
+        selectedSuggestionIndex = -1;
+    }
+
+    function setAdminSearch(text) {
+        liveSearchInput.value = text;
+        applyAdminSearch();
+        hideSearchSuggestions();
+        liveSearchInput.focus();
+    }
+
+    function initAdminSearch() {
+        liveSearchInput.addEventListener('input', () => {
+            applyAdminSearch();
+            showSearchSuggestions();
+        });
+        liveSearchInput.addEventListener('focus', showSearchSuggestions);
+        liveSearchInput.addEventListener('blur', () => setTimeout(hideSearchSuggestions, 150));
+        clearSearchBtn.addEventListener('click', () => setAdminSearch(''));
+        searchSuggestions.addEventListener('mousedown', (e) => {
+            const item = e.target.closest('.suggestion-item');
+            if (!item) return;
+            e.preventDefault();
+            setAdminSearch(item.dataset.text);
+        });
+        liveSearchInput.addEventListener('keydown', (e) => {
+            const items = [...searchSuggestions.querySelectorAll('.suggestion-item')];
+            if (e.key === 'Escape') {
+                hideSearchSuggestions();
+                liveSearchInput.blur();
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const selected = items[selectedSuggestionIndex];
+                if (selected) setAdminSearch(selected.dataset.text);
+            } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault();
+                const step = e.key === 'ArrowDown' ? 1 : -1;
+                selectedSuggestionIndex = Math.max(-1, Math.min(selectedSuggestionIndex + step, items.length - 1));
+                items.forEach((item, i) => item.classList.toggle('selected', i === selectedSuggestionIndex));
+            }
+        });
+    }
+
+    // --- Admin statisztikák (Közös / Gabz / Lajos) ---
+    const ADMIN_TAB_LABELS = { common: 'Közös', gabz: 'Gabz', lajos: 'Lajos' };
+
+    function renderAdminCharts() {
+        Object.entries(ADMIN_TAB_LABELS).forEach(([tab, label]) => {
+            const beers = beersOfTab(tab);
+            renderAdminKpis(tab, beers);
+            renderTypeChart(`${tab}-type-chart`, `Sörök típus szerint (${label})`, beers);
+            renderScoreDistributionChart(`${tab}-score-dist-chart`, `Pontszámok eloszlása (${label})`, beers);
+        });
+        renderMonthlyAverageChart('common-monthly-avg-chart', 'Havi átlagpontszám alakulása (Közös)', beersData);
+    }
+
+    function renderAdminKpis(tab, beers) {
         if (beers.length === 0) return;
-
-        // Legjobb sör
-        const bestBeer = beers.reduce((max, beer) => (beer.totalScore > max.totalScore ? beer : max), beers[0]);
-        document.getElementById(`${prefix}-best-beer`).textContent = `${bestBeer.beerName} (${bestBeer.totalScore} pont)`;
-
-        // Kedvenc típus
-        const typeCounts = beers.reduce((acc, beer) => { acc[beer.type] = (acc[beer.type] || 0) + 1; return acc; }, {});
-        const favType = Object.keys(typeCounts).reduce((a, b) => typeCounts[a] > typeCounts[b] ? a : b);
-        document.getElementById(`${prefix}-fav-type`).textContent = favType;
-        
-        if (prefix === 'common') {
-             // Leggyakoribb hely
-            const locationCounts = beers.reduce((acc, beer) => { acc[beer.location] = (acc[beer.location] || 0) + 1; return acc; }, {});
-            const favLocation = Object.keys(locationCounts).reduce((a, b) => locationCounts[a] > locationCounts[b] ? a : b);
-            document.getElementById(`common-fav-location`).textContent = favLocation;
+        const score = (beer) => toNumber(beer.totalScore);
+        const best = maxBy(beers, score);
+        $(`${tab}-best-beer`).textContent = `${best.beerName} (${formatNumber(best.totalScore)} pont)`;
+        $(`${tab}-fav-type`).textContent = rankedCounts(beers, (beer) => beer.type)[0][0];
+        if (tab === 'common') {
+            $('common-fav-location').textContent = rankedCounts(beers, (beer) => beer.location)[0][0];
         } else {
-            // Személyes átlag
-            const avgScore = (beers.reduce((sum, b) => sum + b.totalScore, 0) / beers.length).toFixed(2);
-            document.getElementById(`${prefix}-avg-score`).textContent = `${avgScore} pont`;
+            $(`${tab}-avg-score`).textContent = `${formatNumber(sumBy(beers, score) / beers.length, 2)} pont`;
         }
     }
+
+    const chartTitle = (text) => ({
+        title: { display: true, text, color: themeColor('ink'), font: { family: 'Gabarito', size: 19, weight: 700 } }
+    });
 
     function renderTypeChart(canvasId, title, beers) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        const typeCounts = beers.reduce((acc, beer) => {
-            const type = beer.type || 'Ismeretlen';
-            acc[type] = (acc[type] || 0) + 1;
-            return acc;
-        }, {});
-        
-        charts[canvasId] = new Chart(ctx, {
+        const types = countBy(beers, (beer) => beer.type || 'Ismeretlen');
+        drawChart(canvasId, {
             type: 'doughnut',
-            data: {
-                labels: Object.keys(typeCounts),
-                datasets: [{
-                    label: 'Sörök száma',
-                    data: Object.values(typeCounts),
-                    backgroundColor: ['#667eea', '#764ba2', '#f093fb', '#f5576c', '#f39c12', '#27ae60', '#3498db'],
-                    borderColor: '#fff',
-                    borderWidth: 2
-                }]
-            },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { title: { display: true, text: title, font: { size: 16 } } } }
+            labels: Object.keys(types),
+            dataset: { label: 'Sörök száma', ...doughnutDataset(Object.values(types)) },
+            options: { cutout: '58%', plugins: { ...sideLegend(), ...chartTitle(title) } }
         });
     }
 
     function renderScoreDistributionChart(canvasId, title, beers) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        const scoreCounts = beers.reduce((acc, beer) => {
-            const score = beer.totalScore || 0;
-            acc[score] = (acc[score] || 0) + 1;
-            return acc;
-        }, {});
-
-        charts[canvasId] = new Chart(ctx, {
+        const scores = Object.entries(countBy(beers, (beer) => beer.totalScore || 0)).sort((a, b) => a[0] - b[0]);
+        drawChart(canvasId, {
             type: 'bar',
-            data: {
-                labels: Object.keys(scoreCounts).sort((a,b) => a-b),
-                datasets: [{
-                    label: 'Értékelések száma',
-                    data: Object.values(scoreCounts),
-                    backgroundColor: 'rgba(118, 75, 162, 0.7)',
-                    borderColor: 'rgba(118, 75, 162, 1)',
-                    borderWidth: 1
-                }]
+            labels: labelsOf(scores),
+            dataset: {
+                label: 'Értékelések száma',
+                data: valuesOf(scores),
+                backgroundColor: '#ffb81c',
+                borderRadius: 8
             },
-            options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } }, plugins: { title: { display: true, text: title, font: { size: 16 } } } }
+            options: {
+                scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis() },
+                plugins: { ...HIDDEN_LEGEND, ...chartTitle(title) }
+            }
         });
     }
-    
+
     function renderMonthlyAverageChart(canvasId, title, beers) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        const monthlyData = beers.reduce((acc, beer) => {
-            if (!beer.date) return acc;
-            const month = new Date(beer.date).toISOString().slice(0, 7); // YYYY-MM
-            if (!acc[month]) {
-                acc[month] = { sum: 0, count: 0 };
-            }
-            acc[month].sum += beer.totalScore;
-            acc[month].count++;
-            return acc;
-        }, {});
-
-        const sortedMonths = Object.keys(monthlyData).sort();
-        const labels = sortedMonths.map(m => new Date(m + '-02').toLocaleString('hu-HU', { year:'numeric', month: 'short' }));
-        const data = sortedMonths.map(m => monthlyData[m].sum / monthlyData[m].count);
-
-        charts[canvasId] = new Chart(ctx, {
+        const scoresByMonth = {};
+        beers.forEach((beer) => {
+            const date = parseBeerDate(beer.date);
+            if (!date) return;
+            const month = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}`;
+            (scoresByMonth[month] ||= []).push(toNumber(beer.totalScore));
+        });
+        const months = sortedEntries(scoresByMonth);
+        drawChart(canvasId, {
             type: 'line',
-            data: {
-                labels: labels,
-                datasets: [{
-                    label: 'Átlagpontszám',
-                    data: data,
-                    fill: true,
-                    backgroundColor: 'rgba(102, 126, 234, 0.2)',
-                    borderColor: 'rgba(102, 126, 234, 1)',
-                    tension: 0.1
-                }]
+            labels: labelsOf(months).map(monthLabel),
+            dataset: {
+                label: 'Átlagpontszám',
+                data: valuesOf(months).map((scores) => sumBy(scores, (score) => score) / scores.length),
+                ...lineStyle('#ee7a12')
             },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { title: { display: true, text: title, font: { size: 16 } } } }
+            options: { scales: { y: gridAxis(), x: plainAxis() }, plugins: { ...HIDDEN_LEGEND, ...chartTitle(title) } }
         });
     }
 
-
-    
-   // ======================================================
-    // === NÉZETVÁLTÁS ÉS ADATKEZELÉS ===
-    // ======================================================
-    
-    function switchToGuestView() {
-        document.body.classList.remove('custom-cursor-active');
-        
-        // 1. Töröljük a helyi tárolót
-        localStorage.removeItem('userToken');
-        localStorage.removeItem('userData');
-
-        // 2. Globális adatok nullázása (Achievement bug ellen)
-        currentUserBeers = [];
-        currentUserDrinks = [];
-        beersData = []; 
-        usersData = [];
-        filteredBeers = [];
-        allRecommendationsData = []; 
-        
-        // 3. UI elemek "takarítása"
-        const achiGrid = document.getElementById('achievementsGrid');
-        if (achiGrid) achiGrid.innerHTML = ''; 
-        
-        const progBar = document.getElementById('achievementProgressBar');
-        if (progBar) {
-            progBar.style.width = '0%';
-            progBar.style.background = '#bdc3c7';
-        }
-
-        const progText = document.getElementById('achievementProgressText');
-        if (progText) progText.textContent = '';
-        
-        const currentLevelDisplay = document.getElementById('currentLevelDisplay');
-        if (currentLevelDisplay) {
-            currentLevelDisplay.textContent = '-';
-            currentLevelDisplay.style.background = 'transparent';
-            currentLevelDisplay.style.boxShadow = 'none';
-        }
-
-        const headerBadge = document.querySelector('.user-badge-display');
-        if (headerBadge) headerBadge.remove();
-
-        if (typeof userWelcomeMessage !== 'undefined' && userWelcomeMessage) {
-            userWelcomeMessage.textContent = '';
-        }
-
-        // --- ÚJ RÉSZ: A SEGÍTSÉG GOMB VISSZAHOZÁSA ---
-        const guestSupportBtn = document.getElementById('guestSupportBtn');
-        if (guestSupportBtn) {
-            guestSupportBtn.style.display = 'block'; // Vagy 'flex', ha elcsúszna, de a block általában jó
-        }
-        // ---------------------------------------------
-
-        // 4. Nézetek kezelése
-        guestView.style.display = 'block';
-        adminView.style.display = 'none';
-        userView.style.display = 'none';
-        
-        // Alapértelmezett háttér
-        document.body.style.background = 'linear-gradient(135deg, #1f005c 0%, #10002b 50%, #000 100%)';
-        document.body.style.backgroundAttachment = 'fixed';
-        
-        // --- JAVÍTÁS: Téma visszatöltése ---
-        // Ez biztosítja, hogy ha van mentett téma, az felülírja a fenti lilát
-        if (typeof loadThemeFromStorage === 'function') {
-            loadThemeFromStorage();
-        }
-        
-        if (typeof liveSearchInput !== 'undefined') liveSearchInput.value = '';
-        if (typeof hideSearchSuggestions === 'function') hideSearchSuggestions();
-    }
-    
-    async function loadUserData() {
-        if (!navigator.onLine) {
-        console.log("Offline mód: Adatok betöltése a helyi tárolóból (ha lenne offline DB)...");
-        return; 
-    }
-    const user = JSON.parse(localStorage.getItem('userData'));
-    if (!user) {
-        if(document.getElementById('userView').style.display !== 'none') {
-             showError('Nem vagy bejelentkezve.');
-             switchToGuestView();
-        }
-        return;
-    }
-    
-    if(userWelcomeMessage) userWelcomeMessage.textContent = `Szia, ${user.name}!`;
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_USER_BEERS' })
+    function initAdminStatTabs() {
+        const container = $('statTabButtons');
+        container.addEventListener('click', (e) => {
+            const button = e.target.closest('.stat-tab-btn');
+            if (!button) return;
+            container.querySelectorAll('.stat-tab-btn').forEach((b) => b.classList.toggle('active', b === button));
+            document.querySelectorAll('.stat-pane').forEach((pane) => {
+                pane.classList.toggle('active', pane.id === `${button.dataset.tab}-stats`);
+            });
         });
-        const beers = await response.json();
-        
-        if (!response.ok) {
-            if (response.status === 401) {
-                showError("A munkameneted lejárt, jelentkezz be újra.");
-                setTimeout(switchToGuestView, 2000);
-                return;
+    }
+
+    // ============================================================
+    // VISSZATEKINTŐ (RECAP) – közös a felhasználói és az admin oldalon
+    // ============================================================
+
+    const RECAP_PERIODS = {
+        weekly: { name: 'Heti', goBack: (date) => date.setDate(date.getDate() - 7) },
+        monthly: { name: 'Havi', goBack: (date) => date.setMonth(date.getMonth() - 1) },
+        quarterly: { name: 'Negyedéves', goBack: (date) => date.setMonth(date.getMonth() - 3) },
+        yearly: { name: 'Éves', goBack: (date) => date.setFullYear(date.getFullYear() - 1) }
+    };
+    const RECAP_SCOPES = {
+        beer: { label: 'Sörök', emptyText: 'Még nem értékeltél söröket.' },
+        drink: { label: 'Italok', emptyText: 'Még nem értékeltél italokat.' },
+        all: { label: 'Sörök és italok', emptyText: 'Még nincs egyetlen értékelésed sem.' }
+    };
+
+    let currentRecapScope = 'beer';
+    let currentAdminRecapView = 'common';
+    let lastRecap = null; // { beers, title, data } – a story mód és a grafikonok ebből dolgoznak
+
+    function filterByPeriod(items, period) {
+        const now = new Date();
+        const start = new Date();
+        RECAP_PERIODS[period].goBack(start);
+        return items.filter((item) => {
+            const date = parseBeerDate(item.date);
+            return date && date >= start && date <= now;
+        });
+    }
+
+    // Spinner, majd (rövid késleltetéssel) a kész visszatekintő vagy a magyarázó szöveg
+    function generateRecap(container, { items, period, title, scopeLabel, noItemsText, noActivityText, onDone }) {
+        const showText = (text) => (container.innerHTML = `<p class="empty">${text}</p>`);
+        container.innerHTML = '<div class="recap-spinner"></div>';
+        setTimeout(() => {
+            try {
+                const filtered = filterByPeriod(items, period);
+                if (noItemsText && items.length === 0) showText(noItemsText);
+                else if (filtered.length === 0) showText(noActivityText);
+                else renderRecapDashboard(filtered, container, title, scopeLabel);
+            } catch (error) {
+                console.error('Hiba a visszatekintő készítésekor:', error);
+                showText('Hiba történt, próbáld újra.');
+            } finally {
+                onDone?.();
             }
-            throw new Error(beers.error || 'Szerverhiba');
+        }, 500);
+    }
+
+    const activateButton = (container, selector, button) =>
+        container.querySelectorAll(selector).forEach((b) => b.classList.toggle('active', b === button));
+
+    function initUserRecap() {
+        const controls = $('recapControls');
+        const scopes = $('recapScope');
+
+        controls.addEventListener('click', (e) => {
+            const button = e.target.closest('.recap-btn');
+            if (!button) return;
+            activateButton(controls, '.recap-btn', button);
+            const { period } = button.dataset;
+            const scope = RECAP_SCOPES[currentRecapScope];
+            generateRecap($('recapResultsContainer'), {
+                items: getScopedItems(currentRecapScope),
+                period,
+                title: RECAP_PERIODS[period].name,
+                scopeLabel: scope.label,
+                noItemsText: scope.emptyText,
+                noActivityText: 'Ebben az időszakban nem volt aktivitás.'
+            });
+        });
+
+        // Sör / Ital / Mind – újrarajzolja az aktív időszakot
+        scopes.addEventListener('click', (e) => {
+            const button = e.target.closest('.recap-scope-btn');
+            if (!button) return;
+            currentRecapScope = button.dataset.scope;
+            activateButton(scopes, '.recap-scope-btn', button);
+            controls.querySelector('.recap-btn.active')?.click();
+        });
+    }
+
+    function initAdminRecap() {
+        const tabs = $('adminRecapTabButtons');
+        const results = $('adminRecapResultsContainer');
+
+        tabs.addEventListener('click', (e) => {
+            const button = e.target.closest('.stat-tab-btn');
+            if (!button) return;
+            currentAdminRecapView = button.dataset.tab;
+            activateButton(tabs, '.stat-tab-btn', button);
+            results.innerHTML = '<p class="empty">Válassz egy időszakot a kezdéshez.</p>';
+        });
+
+        $('adminRecapControls').addEventListener('click', (e) => {
+            const button = e.target.closest('.recap-btn');
+            if (!button) return;
+            const { period } = button.dataset;
+            activateButton($('adminRecapControls'), '.recap-btn', button);
+            button.classList.add('loading');
+            generateRecap(results, {
+                items: beersOfTab(currentAdminRecapView),
+                period,
+                title: `${ADMIN_TAB_LABELS[currentAdminRecapView]} ${RECAP_PERIODS[period].name.toLowerCase()}`,
+                noActivityText: 'Nincs adat erre az időszakra.',
+                onDone: () => button.classList.remove('loading')
+            });
+        });
+    }
+
+    // Sörnél a "type" a stílus (pl. IPA), italnál a "category" (a "type" ott csak alkoholos / nem alkoholos)
+    function recapItemStyle(item) {
+        const isDrink = !item.beerName && (item.drinkName != null || item.category != null);
+        const style = isDrink ? item.category || item.type : item.type || item.category;
+        return String(style || '').trim() || 'Egyéb';
+    }
+
+    // Péntektől vasárnapig számít hétvégének
+    const isWeekend = (date) => [0, 5, 6].includes(date.getDay());
+
+    // --- Adatmotor: minden mutató kiszámítása a nyers tételekből ---
+
+    // Csoportosítás név szerint: darabszám, átlagpont, részarány
+    function aggregateBy(items, field) {
+        const groups = {};
+        items.forEach((item) => {
+            const group = (groups[item[field]] ||= { name: item[field], count: 0, total: 0 });
+            group.count++;
+            group.total += item.avg;
+        });
+        return Object.values(groups)
+            .map(({ name, count, total }) => ({ name, count, avg: total / count, pct: (count / items.length) * 100 }))
+            .sort((a, b) => b.count - a.count);
+    }
+
+    const dayKey = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+    const MONTH_NAMES = ['jan', 'feb', 'már', 'ápr', 'máj', 'jún', 'júl', 'aug', 'sze', 'okt', 'nov', 'dec'];
+
+    // Az idővonal felbontása (nap / hét / hónap) az időszak hosszától függ
+    const TIMELINE_STEPS = {
+        day: (d) => [dayKey(d), `${d.getMonth() + 1}.${d.getDate()}`],
+        week: (d) => [`${d.getFullYear()}-W${pad2(weekOfYear(d))}`, `${weekOfYear(d)}. hét`],
+        month: (d) => [
+            `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`,
+            `${MONTH_NAMES[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`
+        ]
+    };
+
+    function buildTimeline(dates, spanDays) {
+        const describe = TIMELINE_STEPS[spanDays <= 31 ? 'day' : spanDays <= 130 ? 'week' : 'month'];
+        const steps = {};
+        dates.forEach((date) => {
+            const [key, label] = describe(date);
+            (steps[key] ||= { key, label, count: 0 }).count++;
+        });
+        return Object.values(steps).sort((a, b) => (a.key < b.key ? -1 : 1));
+    }
+
+    function longestDayStreak(sortedDayKeys) {
+        let longest = 0;
+        let current = 0;
+        let previous = null;
+        sortedDayKeys.forEach((key) => {
+            const day = Date.parse(`${key}T00:00:00Z`) / 86400000;
+            current = previous !== null && day - previous === 1 ? current + 1 : 1;
+            longest = Math.max(longest, current);
+            previous = day;
+        });
+        return longest;
+    }
+
+    function buildInsights({
+        avgScore,
+        count,
+        weekend,
+        weekday,
+        avgHour,
+        hasDates,
+        topTypes,
+        longestStreak,
+        strongest
+    }) {
+        const insights = [];
+        const add = (text) => insights.push(text);
+
+        if (avgScore >= 8) add('Igazi ínyenc vagy, magas az átlagpontod.');
+        else if (avgScore > 0 && avgScore <= 4 && count >= 3) add('Szigorú kritikus vagy.');
+
+        if (weekend > weekday) add('Hétvégi harcos vagy.');
+        else if (weekday > weekend) add('A hétköznapok sem állítanak meg.');
+
+        if (hasDates) {
+            if (avgHour >= 22 || avgHour < 4) add('Éjszakai bagoly vagy.');
+            else if (avgHour < 12) add('Reggeli korhely vagy.');
+            else if (avgHour >= 18) add('Esti ínyenc vagy.');
         }
-        
-        // 1. Globális változó frissítése (Eredeti indexxel, amit az előbb beszéltünk!)
-        currentUserBeers = beers.map((beer, index) => ({
-            ...beer,
-            originalIndex: index
+
+        if (topTypes.length >= 5) add(`Felfedező vagy, ${topTypes.length} különböző stílussal.`);
+        else if (topTypes[0]?.pct >= 60) add(`Hűséges típus: a kedvenc stílusod ${topTypes[0].name}.`);
+
+        if (longestStreak >= 3) add(`${longestStreak} napos sorozat!`);
+        if (strongest?.abv >= 8) add(`Nem félsz az erőstől: ${formatNumber(Math.round(strongest.abv * 10) / 10)}%.`);
+        return insights;
+    }
+
+    function buildRecapData(beers) {
+        const items = beers.map((beer) => ({
+            name: itemName(beer) || 'Ismeretlen',
+            type: recapItemStyle(beer),
+            glass: SorUi.lookOf(beer), // milyen pohárban jelenik meg
+            location: beer.location || 'Ismeretlen',
+            abv: itemAbv(beer),
+            look: toNumber(beer.look),
+            smell: toNumber(beer.smell),
+            taste: toNumber(beer.taste),
+            total: toNumber(beer.totalScore),
+            avg: toNumber(beer.avg),
+            ratedBy: beer.ratedBy || null,
+            date: parseBeerDate(beer.date)
         }));
+        const count = items.length;
+        const average = (list, field) => (list.length ? sumBy(list, (item) => item[field]) / list.length : 0);
 
-        // --- ÚJ RÉSZ: RENDEZÉS ELLENŐRZÉSE ---
-        // Ha van aktív rendezés, akkor azt alkalmazzuk, különben sima renderelés
-        if (currentSort.beer.column && currentSort.beer.direction) {
-            sortAndRenderBeers(currentSort.beer.column, currentSort.beer.dataType, currentSort.beer.direction);
-            
-            // Fontos: A nyilakat is vissza kell rakni a helyére!
-            // Megkeressük a megfelelő fejlécet
-            setTimeout(() => {
-                const header = document.querySelector(`#user-beers-content .sortable[data-sort="${currentSort.beer.column}"]`);
-                if (header) updateSortArrows('beer', header, currentSort.beer.direction);
-            }, 100);
-        } else {
-            // Ha nincs rendezés, akkor az alap (szerver szerinti) sorrend
-            renderUserBeers(currentUserBeers);
+        const byAvg = [...items].sort((a, b) => b.avg - a.avg || b.total - a.total);
+        const byAbv = items.filter((item) => item.abv > 0).sort((a, b) => b.abv - a.abv);
+        const topTypes = aggregateBy(items, 'type');
+        const topLocations = aggregateBy(items, 'location');
+
+        const scoreBins = Array(10).fill(0); // 1–10 pont
+        items.forEach((item) => scoreBins[Math.max(1, Math.min(10, Math.round(item.avg))) - 1]++);
+
+        const dates = items
+            .map((item) => item.date)
+            .filter(Boolean)
+            .sort((a, b) => a - b);
+        const firstDate = dates[0] || null;
+        const lastDate = dates[dates.length - 1] || null;
+        const dow = Array(7).fill(0); // hétfőtől
+        const hours = Array(24).fill(0);
+        dates.forEach((date) => {
+            dow[(date.getDay() + 6) % 7]++;
+            hours[date.getHours()]++;
+        });
+        const weekend = dates.filter(isWeekend).length;
+        const weekday = dates.length - weekend;
+        const avgHour = dates.length ? Math.round(sumBy(dates, (date) => date.getHours()) / dates.length) : 18;
+
+        const itemsPerDay = countBy(dates, dayKey);
+        const activeDayKeys = Object.keys(itemsPerDay).sort();
+        const biggestDayKey = maxBy(activeDayKeys, (key) => itemsPerDay[key]);
+        const longestStreak = longestDayStreak(activeDayKeys);
+        const avgScore = average(items, 'avg');
+
+        return {
+            count,
+            avgScore,
+            avgAbv: average(byAbv, 'abv'),
+            estLiters: count * 0.5,
+            uniqueTypes: topTypes.length,
+            uniqueLocations: topLocations.length,
+            activeDays: activeDayKeys.length,
+            longestStreak,
+            topBeers: byAvg.slice(0, 8),
+            topTypes,
+            topLocations,
+            scoreBins,
+            dow,
+            hours,
+            timeline: buildTimeline(dates, dates.length ? Math.round((lastDate - firstDate) / 86400000) : 0),
+            sensory: { look: average(items, 'look'), smell: average(items, 'smell'), taste: average(items, 'taste') },
+            records: {
+                best: byAvg[0],
+                worst: byAvg[count - 1],
+                strongest: byAbv[0],
+                weakest: byAbv[byAbv.length - 1],
+                bestLook: maxBy(items, (item) => item.look),
+                bestTaste: maxBy(items, (item) => item.taste),
+                biggestDay: biggestDayKey && { date: biggestDayKey, count: itemsPerDay[biggestDayKey] }
+            },
+            raters: countBy(
+                items.filter((item) => item.ratedBy),
+                (item) => item.ratedBy
+            ),
+            insights: buildInsights({
+                avgScore,
+                count,
+                weekend,
+                weekday,
+                avgHour,
+                hasDates: dates.length > 0,
+                topTypes,
+                longestStreak,
+                strongest: byAbv[0]
+            }),
+            firstDate,
+            lastDate
+        };
+    }
+
+    // --- Dashboard kirajzolása ---
+    // Egy sor a ranglistákban: pohár, név, részletek, érték
+    const topItemHtml = ({ name, look, score, details, value }) => `
+        <div class="top-item">${SorUi.glass(score, look, { still: true })}
+            <div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(details)}</small></div><b>${value}</b></div>`;
+
+    function renderRecapDashboard(beers, container, periodName, scopeLabel = 'Sörök') {
+        // A lecserélt vásznakhoz tartozó régi grafikonok megszüntetése
+        Object.keys(RECAP_CHARTS).forEach(destroyChart);
+
+        const R = buildRecapData(beers);
+        lastRecap = { beers, title: periodName, data: R };
+
+        const one = (n) => formatNumber(n, 1);
+        const formatDay = (date) => date.toLocaleDateString('hu-HU');
+        const range = R.firstDate ? `${formatDay(R.firstDate)} – ${formatDay(R.lastDate)}` : '';
+        const [best] = R.topBeers;
+        const panel = (title, content, className = '') =>
+            `<section class="panel ${className}"><h3>${title}</h3>${content || '<p class="empty">Nincs adat.</p>'}</section>`;
+        const chartPanel = (title, canvasId, className) =>
+            panel(title, `<div class="chart-container"><canvas id="${canvasId}"></canvas></div>`, className);
+
+        const kpis = [
+            [R.count, 'kóstolás'],
+            [formatNumber(R.avgScore, 2), 'átlagpont'],
+            [`${one(R.estLiters)} l`, 'becsült mennyiség'],
+            [R.uniqueTypes, 'stílus'],
+            [R.uniqueLocations, 'helyszín'],
+            [`${one(R.avgAbv)}%`, 'átlagos alkohol'],
+            [R.activeDays, 'aktív nap'],
+            [R.longestStreak, 'napos sorozat']
+        ]
+            .map(([value, label]) => `<div class="kpi-card"><b data-count>${value}</b><span>${label}</span></div>`)
+            .join('');
+
+        const topBeers = R.topBeers
+            .map((beer) =>
+                topItemHtml({
+                    name: beer.name,
+                    look: beer.glass,
+                    score: beer.avg,
+                    details: [beer.type, beer.abv > 0 && `${one(beer.abv)}%`, beer.location].filter(Boolean).join(', '),
+                    value: one(beer.avg)
+                })
+            )
+            .join('');
+        const countBars = (groups, limit) =>
+            groups
+                .slice(0, limit)
+                .map(({ name, count, avg }) => ({
+                    label: name,
+                    fill: count / groups[0].count,
+                    value: `${count}<small>${one(avg)} pont</small>`
+                }))
+                .map(barRow)
+                .join('');
+
+        const { records } = R;
+        const facts = [
+            ['Legjobb', records.best, one(records.best.avg)],
+            ['Leggyengébb', records.worst, one(records.worst.avg)],
+            ['Legerősebb', records.strongest, `${one(records.strongest?.abv)}%`],
+            ['Leglágyabb', records.weakest, `${one(records.weakest?.abv)}%`],
+            ['Legszebb', records.bestLook, one(records.bestLook.look)],
+            ['Legízletesebb', records.bestTaste, one(records.bestTaste.taste)]
+        ].filter(([, item]) => item);
+        if (records.biggestDay) {
+            const { date, count } = records.biggestDay;
+            facts.push(['Legaktívabb nap', { name: formatDay(new Date(`${date}T12:00`)) }, `${count} db`]);
         }
-        // --------------------------------------
+        const recordsHtml = facts
+            .map(
+                ([label, { name }, value]) =>
+                    `<div class="record"><div><small>${label}</small><strong>${escapeHtml(name)}</strong></div><b>${value}</b></div>`
+            )
+            .join('');
 
-        updateUserStats(currentUserBeers); // Megjegyzés: itt currentUserBeers-t használunk a beers helyett, de mindegy mert ugyanaz
+        const raters = Object.entries(R.raters);
+        const ratersHtml = raters
+            .map(([rater, count]) => ({ label: RATER_NAMES[rater] || rater, fill: count / R.count, value: count }))
+            .map(barRow)
+            .join('');
+        const insightsHtml = R.insights.map((text) => `<li>${escapeHtml(text)}</li>`).join('');
 
-        // Achievementek
-        if (typeof checkAchievements === 'function') {
-            await checkAchievements();
-            renderAchievements(); 
+        container.innerHTML = `
+            <section class="lead recap-lead">
+                <div>
+                    <h2>${escapeHtml(periodName)} visszatekintő</h2>
+                    <p>${escapeHtml(scopeLabel)}${range ? `, ${range}` : ''}</p>
+                    <div class="row">
+                        <button type="button" class="btn" onclick="openRecapStory()">${SorUi.icon('play')}Story mód</button>
+                        <button type="button" class="btn g" onclick="downloadRecapCard()">${SorUi.icon('download')}Kép mentése</button>
+                    </div>
+                </div>
+                ${SorUi.glass(best.avg, best.glass)}
+            </section>
+            <div class="kpi-grid recap-kpis">${kpis}</div>
+            <div class="panels">
+                ${panel('A legjobbjaid', topBeers)}
+                ${panel('Stílusok', countBars(R.topTypes, 8))}
+                ${panel('Törzshelyeid', countBars(R.topLocations, 6))}
+                ${panel('Rekordok', recordsHtml)}
+                ${raters.length > 1 ? panel('Ki értékelte?', ratersHtml, 'wide') : ''}
+                ${chartPanel('Aktivitás az időszakban', 'recapChartTimeline', 'wide')}
+                ${chartPanel('Milyen pontokat adtál?', 'recapChartScores')}
+                ${chartPanel('Stílusok aránya', 'recapChartTypes')}
+                ${chartPanel('Mely napokon?', 'recapChartDow')}
+                ${chartPanel('Mely órákban?', 'recapChartHours')}
+                ${chartPanel('Érzékszervi profil', 'recapChartSensory')}
+                ${insightsHtml ? panel('Rólad árulkodik', `<ul class="insights">${insightsHtml}</ul>`) : ''}
+            </div>
+            ${shareCardHtml(R, periodName, range)}`;
+
+        setupRecapReveal(container, R);
+    }
+
+    // Letölthető kártya. Csak sima színeket használ, mert a képmentő (html2canvas) mást nem ismer
+    function shareCardHtml(
+        { count, avgScore, estLiters, topBeers, topTypes, topLocations, records, ...R },
+        periodName,
+        range
+    ) {
+        const [best] = topBeers;
+        const rows = [
+            ['Kedvenc', `${best.name}, ${formatNumber(best.avg, 1)}`],
+            ['Top stílus', topTypes[0].name],
+            ['Törzshely', topLocations[0].name],
+            records.strongest && ['Legerősebb', `${formatNumber(records.strongest.abv, 1)}%`]
+        ].filter(Boolean);
+        return `
+            <div class="share-card" id="recapShareCard">
+                <div class="share-head"><b>${escapeHtml(periodName)} visszatekintő</b><span>${range}</span></div>
+                <div class="share-main">
+                    <div class="share-nums">
+                        <div><b>${count}</b>kóstolás</div>
+                        <div><b>${formatNumber(avgScore, 2)}</b>átlagpont</div>
+                        <div><b>${formatNumber(estLiters, 1)} l</b>becsült mennyiség</div>
+                    </div>
+                    ${SorUi.glass(best.avg, best.glass, { flat: true })}
+                </div>
+                ${rows.map(([label, value]) => `<div class="share-row"><span>${label}</span><b>${escapeHtml(value)}</b></div>`).join('')}
+                <div class="share-foot"><span>${R.uniqueTypes} stílus, ${R.uniqueLocations} helyszín, ${R.activeDays} aktív nap</span><b>Sörapp</b></div>
+            </div>`;
+    }
+
+    // --- Grafikonok (csak akkor épülnek fel, amikor a felhasználó odagörget) ---
+    const recapBarChart = (labels, data, color = '#ffb81c') => ({
+        type: 'bar',
+        labels,
+        dataset: { label: 'Kóstolás', data, backgroundColor: color, borderRadius: 8 },
+        options: {
+            scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxRotation: 0 }) },
+            plugins: HIDDEN_LEGEND
         }
+    });
 
-        if (typeof updateMyStatistics === 'function') {
-        updateMyStatistics();
-    }
-        // Fogyasztási adatok betöltése induláskor
-        await loadConsumptionData();
+    const RECAP_CHARTS = {
+        recapChartTimeline: ({ timeline }) => ({
+            type: 'line',
+            labels: timeline.map((step) => step.label),
+            dataset: { label: 'Kóstolás', data: timeline.map((step) => step.count), ...lineStyle('#ffb81c') },
+            options: {
+                scales: { y: gridAxis({ beginAtZero: true }), x: plainAxis({ maxRotation: 0 }) },
+                plugins: HIDDEN_LEGEND
+            }
+        }),
+        recapChartScores: ({ scoreBins }) =>
+            recapBarChart(
+                scoreBins.map((_, i) => i + 1),
+                scoreBins
+            ),
+        recapChartTypes: ({ topTypes }) => {
+            const types = topWithOthers(
+                topTypes.map(({ name, count }) => [name, count]),
+                6
+            );
+            return {
+                type: 'doughnut',
+                labels: labelsOf(types),
+                dataset: doughnutDataset(valuesOf(types)),
+                options: { cutout: '58%', plugins: sideLegend() }
+            };
+        },
+        recapChartDow: ({ dow }) => recapBarChart(WEEKDAYS, dow, '#ee7a12'),
+        recapChartHours: ({ hours }) =>
+            recapBarChart(
+                hours.map((_, i) => i),
+                hours,
+                CHART_BLUE
+            ),
+        recapChartSensory: ({ sensory }) => ({
+            type: 'radar',
+            labels: SENSES.map(({ label }) => label),
+            dataset: {
+                label: 'Átlag',
+                data: SENSES.map(({ field }) => Number(sensory[field].toFixed(2))),
+                ...lineStyle(CHART_BLUE)
+            },
+            options: { scales: { r: radarAxis() }, plugins: HIDDEN_LEGEND }
+        })
+    };
 
-
-    } catch (error) {
-        console.error("Hiba a felhasználói adatok betöltésekor:", error);
-        showError(error.message || "Nem sikerült betölteni a söreidet.");
-    }
-}
-
-    // Illeszd be ezt a js.js fájlba, mondjuk a updateUserStats függvény környékére
-
-function updateStreakDisplay() {
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    const streakEl = document.getElementById('headerStreakCount');
-    const container = document.querySelector('.streak-container');
-    const icon = document.querySelector('.fire-anim');
-
-    if (userData && userData.streak && streakEl) {
-        const streak = userData.streak.current;
-        streakEl.textContent = streak;
-
-        // Ha van streak, animáljon, ha nincs (0), legyen szürke
-        if (streak > 0) {
-            if(container) container.classList.remove('streak-inactive');
-        } else {
-            if(container) container.classList.add('streak-inactive');
-        }
-    }
-}
-    
-    
-    
-    function updateUserStats(beers) {
-    // 1. Fejléc statisztikák frissítése (ha léteznek)
-    const headerCount = document.getElementById('headerBeerCount');
-    const headerAvg = document.getElementById('headerAvgScore');
-
-    if(headerCount) headerCount.textContent = beers.length;
-
-    // 2. Tabon belüli statisztikák frissítése
-    const tabCount = document.getElementById('tabBeerCount');
-    const tabAvg = document.getElementById('tabBeerAvg');
-
-    if (tabCount) tabCount.textContent = beers.length;
-
-    if (beers.length === 0) {
-        if(headerAvg) headerAvg.textContent = '0.0';
-        if(tabAvg) tabAvg.textContent = '0.0';
-        return;
+    function buildRecapChart(canvasId, recap) {
+        if (!$(canvasId) || charts[canvasId]) return;
+        drawChart(canvasId, RECAP_CHARTS[canvasId](recap));
     }
 
-    // --- JAVÍTOTT SZÁMOLÁS: ÁTLAGOK ÁTLAGA ---
-    const totalAvgSum = beers.reduce((total, beer) => {
-        // Biztonságos konverzió: vessző cseréje pontra, majd számmá alakítás
-        const val = parseFloat(beer.avg.toString().replace(',', '.')) || 0;
-        return total + val;
-    }, 0);
-    
-    const average = (totalAvgSum / beers.length).toFixed(2);
-    // ------------------------------------------
-    
-    if(headerAvg) headerAvg.textContent = average;
-    if(tabAvg) tabAvg.textContent = average;
-}
-    
-
-    function updateUserDrinkStats(drinks) {
-    // Fejléc statisztikák
-    const headerCount = document.getElementById('headerDrinkCount');
-    const headerAvg = document.getElementById('headerDrinkAvgScore');
-
-    if(headerCount) headerCount.textContent = drinks.length;
-
-    if (drinks.length === 0) {
-        if(headerAvg) headerAvg.textContent = '0.0';
-        return;
-    }
-    
-    // --- JAVÍTOTT SZÁMOLÁS: ÁTLAGOK ÁTLAGA ---
-    const totalAvgSum = drinks.reduce((total, drink) => {
-        // Biztonságos konverzió: vessző cseréje pontra, majd számmá alakítás
-        const val = parseFloat(drink.avg.toString().replace(',', '.')) || 0;
-        return total + val;
-    }, 0);
-
-    const average = (totalAvgSum / drinks.length).toFixed(2);
-    // ------------------------------------------
-    
-    if(headerAvg) headerAvg.textContent = average;
-}
-
-    function calculateIndexedAverage(beers = beersData) {
-        if (!beers || beers.length === 0) return 0;
-        const validAverages = beers.map(beer => parseFloat(beer.avg.toString().replace(',', '.')) || 0).filter(avg => avg > 0);
-        if (validAverages.length === 0) return 0;
-        const sum = validAverages.reduce((total, avg) => total + avg, 0);
-        return (sum / validAverages.length).toFixed(2);
+    // Világos/sötét váltáskor a már látható grafikonok új színekkel
+    function redrawRecapCharts() {
+        Object.keys(RECAP_CHARTS)
+            .filter((canvasId) => charts[canvasId])
+            .forEach((canvasId) => {
+                destroyChart(canvasId);
+                buildRecapChart(canvasId, lastRecap.data);
+            });
     }
 
-    function updateIndexedAverage() {
-        const average = calculateIndexedAverage(filteredBeers.length > 0 ? filteredBeers : beersData);
-        const avgElement = document.getElementById('indexedAverage');
-        avgElement.textContent = average;
-        const avgValue = parseFloat(average);
-        if (avgValue >= 4.0) { avgElement.style.color = '#27ae60'; } 
-        else if (avgValue >= 3.0) { avgElement.style.color = '#f39c12'; }
-        else if (avgValue >= 2.0) { avgElement.style.color = '#e67e22'; } 
-        else { avgElement.style.color = '#e74c3c'; }
-    }
+    // --- Görgetésre megjelenő kártyák, felpörgő számok ---
+    let recapObserver = null;
 
-    function initializeLiveSearch() {
-        liveSearchInput.addEventListener('input', handleLiveSearch);
-        liveSearchInput.addEventListener('keydown', handleSearchKeyNavigation);
-        liveSearchInput.addEventListener('focus', showSearchSuggestions);
-        liveSearchInput.addEventListener('blur', hideSearchSuggestionsDelayed);
-        clearSearch.addEventListener('click', clearSearchInput);
-        searchSuggestions.addEventListener('mousedown', handleSuggestionClick);
-    }
+    function setupRecapReveal(container, recap) {
+        recapObserver?.disconnect();
 
-    function handleLiveSearch() {
-        const searchTerm = liveSearchInput.value.trim();
-        clearSearch.style.display = searchTerm ? 'flex' : 'none';
-        if (!searchTerm) {
-            filteredBeers = [...beersData];
-            hideSearchSuggestions();
-            updateSearchResultsInfo();
-            updateIndexedAverage();
-            renderBeerTable(filteredBeers);
+        const targets = [...container.querySelectorAll('.lead, .kpi-card, .panel')];
+
+        const reveal = (el) => {
+            if (el.classList.contains('in')) return;
+            el.classList.add('in');
+            el.querySelectorAll('[data-count]').forEach(countUp);
+            const canvas = el.querySelector('canvas');
+            if (canvas) buildRecapChart(canvas.id, recap);
+        };
+
+        if (SorUi.prefersCalm()) {
+            targets.forEach(reveal);
             return;
         }
-        performLiveSearch(searchTerm);
-        showSearchSuggestions();
-        updateSearchResultsInfo();
-        updateIndexedAverage();
-    }
 
-    function performLiveSearch(searchTerm) {
-        const term = searchTerm.toLowerCase();
-        filteredBeers = beersData.filter(beer => 
-            (beer.beerName?.toLowerCase() || '').includes(term) ||
-            (beer.type?.toLowerCase() || '').includes(term) ||
-            (beer.location?.toLowerCase() || '').includes(term) ||
-            (beer.ratedBy?.toLowerCase() || '').includes(term)
+        targets.forEach((el) => el.classList.add('recap-reveal'));
+        container.querySelectorAll('.kpi-card').forEach((el, i) => (el.style.transitionDelay = `${i * 55}ms`));
+
+        recapObserver = new IntersectionObserver(
+            (entries, observer) => {
+                entries.forEach(({ isIntersecting, target }) => {
+                    if (!isIntersecting) return;
+                    reveal(target);
+                    observer.unobserve(target);
+                });
+            },
+            { threshold: 0.12, rootMargin: '0px 0px -6% 0px' }
         );
-        filteredBeers.sort((a, b) => {
-            const aName = (a.beerName?.toLowerCase() || '').includes(term);
-            const bName = (b.beerName?.toLowerCase() || '').includes(term);
-            if (aName && !bName) return -1;
-            if (!aName && bName) return 1;
-            return 0;
-        });
-        renderBeerTable(filteredBeers);
+        targets.forEach((el) => recapObserver.observe(el));
+
+        // Biztonsági háló: ha az observer nem jelezne, 2,8 mp után minden megjelenik
+        setTimeout(() => targets.filter((el) => el.isConnected).forEach(reveal), 2800);
     }
 
-    function generateSearchSuggestions(searchTerm) {
-        if (!searchTerm) return [];
-        const term = searchTerm.toLowerCase();
-        const suggestions = new Map();
-        beersData.forEach(beer => {
-            if (beer.beerName?.toLowerCase().includes(term) && !suggestions.has(beer.beerName)) { suggestions.set(beer.beerName, { text: beer.beerName, type: 'beer', icon: '🍺' }); }
-            if (beer.type?.toLowerCase().includes(term) && !suggestions.has(beer.type)) { suggestions.set(beer.type, { text: beer.type, type: 'type', icon: '🏷️' }); }
-            if (beer.location?.toLowerCase().includes(term) && !suggestions.has(beer.location)) { suggestions.set(beer.location, { text: beer.location, type: 'location', icon: '📍' }); }
-            if (beer.ratedBy?.toLowerCase().includes(term) && !suggestions.has(beer.ratedBy)) { suggestions.set(beer.ratedBy, { text: beer.ratedBy, type: 'rater', icon: '👤' }); }
-        });
-        return Array.from(suggestions.values()).slice(0, 6);
+    // Szám felpörgetése 0-ról a végértékre ("7,25", "12 l", "5,3%")
+    function countUp(el) {
+        const finalText = el.textContent.trim();
+        const match = finalText.match(/^(\d+(?:,(\d+))?)(.*)$/);
+        if (!match || SorUi.prefersCalm()) return;
+        const [, number, decimals = '', suffix] = match;
+        const startTime = performance.now();
+
+        const step = (now) => {
+            const progress = Math.min(1, Math.max(0, (now - startTime) / 900));
+            const eased = 1 - (1 - progress) ** 3;
+            el.textContent =
+                progress < 1 ? formatNumber(toNumber(number) * eased, decimals.length) + suffix : finalText;
+            if (progress < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
     }
 
-    function showSearchSuggestions() {
-    const searchTerm = liveSearchInput.value.trim();
-    if (!searchTerm) { hideSearchSuggestions(); return; }
-    const suggestions = generateSearchSuggestions(searchTerm);
-    if (suggestions.length === 0) { hideSearchSuggestions(); return; }
-    
-    searchSuggestions.innerHTML = suggestions.map((suggestion, index) => `
-        <div class="suggestion-item ${index === selectedSuggestionIndex ? 'selected' : ''}" data-text="${escapeHtml(suggestion.text)}">
-            <span class="suggestion-icon">${suggestion.icon}</span>
-            <span class="suggestion-text">${highlightSearchTerm(suggestion.text, searchTerm)}</span>
-            <span class="suggestion-type">${escapeHtml(getSuggestionTypeLabel(suggestion.type))}</span>
-        </div>`).join('');
-    searchSuggestions.style.display = 'block';
-}
-
-    function hideSearchSuggestions() { searchSuggestions.style.display = 'none'; selectedSuggestionIndex = -1; }
-    function hideSearchSuggestionsDelayed() { setTimeout(() => hideSearchSuggestions(), 150); }
-
-    function handleSearchKeyNavigation(e) {
-        const suggestions = searchSuggestions.querySelectorAll('.suggestion-item');
-        if (e.key === 'ArrowDown') { e.preventDefault(); selectedSuggestionIndex = Math.min(selectedSuggestionIndex + 1, suggestions.length - 1); updateSelectedSuggestion(); } 
-        else if (e.key === 'ArrowUp') { e.preventDefault(); selectedSuggestionIndex = Math.max(selectedSuggestionIndex - 1, -1); updateSelectedSuggestion(); } 
-        else if (e.key === 'Enter') { e.preventDefault(); if (selectedSuggestionIndex >= 0 && suggestions[selectedSuggestionIndex]) { selectSuggestion(suggestions[selectedSuggestionIndex].dataset.text); } } 
-        else if (e.key === 'Escape') { hideSearchSuggestions(); liveSearchInput.blur(); }
-    }
-
-    function updateSelectedSuggestion() {
-        const suggestions = searchSuggestions.querySelectorAll('.suggestion-item');
-        suggestions.forEach((item, index) => item.classList.toggle('selected', index === selectedSuggestionIndex));
-    }
-
-    function handleSuggestionClick(e) { const item = e.target.closest('.suggestion-item'); if (item) { selectSuggestion(item.dataset.text); } }
-    function selectSuggestion(text) { liveSearchInput.value = text; hideSearchSuggestions(); handleLiveSearch(); liveSearchInput.focus(); }
-    function clearSearchInput() { liveSearchInput.value = ''; clearSearch.style.display = 'none'; filteredBeers = [...beersData]; hideSearchSuggestions(); updateSearchResultsInfo(); updateIndexedAverage(); renderBeerTable(filteredBeers); liveSearchInput.focus(); }
-
-    function updateSearchResultsInfo() {
-        const total = beersData.length;
-        const filtered = filteredBeers.length;
-        const searchTerm = liveSearchInput.value.trim();
-        if (!searchTerm) { searchResultsInfo.textContent = `${total} sör összesen`; searchResultsInfo.style.color = ''; } 
-        else if (filtered === 0) { searchResultsInfo.textContent = `Nincs találat "${searchTerm}" keresésre`; searchResultsInfo.style.color = '#e74c3c'; } 
-        else { searchResultsInfo.textContent = `${filtered} találat ${total} sörből`; searchResultsInfo.style.color = '#3498db'; }
-    }
-
-    function highlightSearchTerm(text, searchTerm) {
-    // 1. Ha nincs szöveg, üreset adunk vissza
-    if (!text) return "";
-    
-    // Ha nincs keresett szó, csak simán biztonságossá tesszük az egészet
-    if (!searchTerm) return escapeHtml(text);
-
-    try {
-        // 2. Regex escape: A keresett szó speciális karaktereit hatástalanítjuk
-        const safeSearchTerm = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        
-        // Létrehozzuk a regexet. A zárójelek () miatt a split megtartja a keresett szót is a tömbben!
-        const regex = new RegExp(`(${safeSearchTerm})`, 'gi');
-
-        // 3. Feldaraboljuk az EREDETI szöveget. 
-        // Pl. "Alma és Körte", keresés: "és" -> ["Alma ", "és", " Körte"]
-        const parts = text.split(regex);
-
-        // 4. Összefűzzük az eredményt
-        return parts.map(part => {
-            // Megnézzük, hogy ez a darab a keresett szó-e (kis/nagybetű függetlenül)
-            if (part.toLowerCase() === searchTerm.toLowerCase()) {
-                // Ha ez a találat: biztonságossá tesszük + kiemeljük
-                return `<mark>${escapeHtml(part)}</mark>`;
-            } else {
-                // Ha ez nem találat: csak biztonságossá tesszük
-                return escapeHtml(part);
-            }
-        }).join('');
-
-    } catch (e) {
-        console.error("Hiba a kiemelésnél:", e);
-        return escapeHtml(text);
-    }
-}
-    
-    function getSuggestionTypeLabel(type) { const labels = { 'beer': 'Sör név', 'type': 'Típus', 'location': 'Hely', 'rater': 'Értékelő' }; return labels[type] || ''; }
-    function getTestedBy(ratedBy) { const testers = { 'admin1': 'Gabz', 'admin2': 'Lajos' }; return testers[ratedBy] || ratedBy; }
-
-    function renderBeerTable(beersToRender) {
-        beerTableBody.innerHTML = '';
-        if (!beersToRender || beersToRender.length === 0) { const searchTerm = liveSearchInput.value.trim(); const message = searchTerm ? `Nincs a "${searchTerm}" keresésnek megfelelő sör.` : 'Nincsenek sörök az adatbázisban.'; beerTableBody.innerHTML = `<tr><td colspan="10" class="no-results">${message}</td></tr>`; return; }
-        beersToRender.forEach(beer => {
-            const formattedDate = beer.date ? new Date(beer.date).toLocaleDateString('hu-HU') : 'N/A';
-            const formattedAvg = beer.avg ? parseFloat(beer.avg.toString().replace(',', '.')).toFixed(2) : '0.00';
-            const row = `
-                <tr>
-                    <td>${formattedDate}</td>
-                    <td>${escapeHtml(beer.beerName)}</td>
-                    <td>${escapeHtml(beer.location)}</td>
-                    <td>${beer.beerPercentage || 0}%</td>
-                    <td>${beer.look || 0}</td>
-                    <td>${beer.smell || 0}</td>
-                    <td>${beer.taste || 0}</td>
-                    <td>${beer.totalScore || 0}</td>
-                    <td class="average-cell">${formattedAvg}</td>
-                    <td>${getTestedBy(beer.ratedBy)}</td>
-                </tr>`;
-            beerTableBody.insertAdjacentHTML('beforeend', row);
-        });
-    }
-
-    function loadAdminData() {
-        document.getElementById('userCount').textContent = usersData.length;
-        document.getElementById('beerCount').textContent = beersData.length;
-        filteredBeers = [...beersData];
-        renderBeerTable(filteredBeers);
-        updateSearchResultsInfo();
-        updateIndexedAverage();
-        renderAllCharts(beersData); // STATISZTIKÁK KIRAJZOLÁSA
-    }
-    function switchToAdminView() {
-        document.body.classList.add('custom-cursor-active');
-        guestView.style.display = 'none';
-        userView.style.display = 'none';
-        adminView.style.display = 'block';
-        document.body.style.background = '#f8fafc';
-
-        document.body.style.background = 'linear-gradient(135deg, #1f005c 0%, #10002b 50%, #000 100%)';
-        document.body.style.backgroundAttachment = 'fixed'; // Háttér fixálása
-        if (typeof loadThemeFromStorage === 'function') {
-            loadThemeFromStorage();
-        }
-
-        // Fő fülek inicializálása az admin nézeten
-        initializeMainTabs(adminView);
-
-        loadAdminData();
-        initializeLiveSearch();
-        setupStatistics(); // Statisztika fül inicializálása
-        setupAdminRecap();
-    }
-
-    // --- Eseménykezelők ---
-    adminForm.addEventListener('submit', handleAdminLogin);
-    logoutBtn.addEventListener('click', switchToGuestView);
-    refreshBtn.addEventListener('click', loadAdminData);
-
-    loginForm.addEventListener('submit', handleGuestLogin);
-    registerForm.addEventListener('submit', handleGuestRegister);
-    
-    // Felhasználói nézet eseménykezelői
-    userLogoutBtn.addEventListener('click', switchToGuestView);
-    addBeerForm.addEventListener('submit', handleAddBeer);
-    addDrinkForm.addEventListener('submit', handleAddDrink);
-    changePasswordForm.addEventListener('submit', handleChangePassword);
-    deleteUserBtn.addEventListener('click', handleDeleteUser);
-    recapControls.addEventListener('click', handleRecapPeriodClick);
-    const recapScopeEl = document.getElementById('recapScope');
-    if (recapScopeEl) recapScopeEl.addEventListener('click', handleRecapScopeClick);
-
-
-    // === TITKOS ADMIN BELÉPÉS (5 KATTINTÁS A SÖRRE) ===
-    let secretClickCount = 0;
-    let secretClickTimer;
-
-    const secretTrigger = document.getElementById('secretAdminTrigger');
-    
-    if (secretTrigger) {
-        secretTrigger.addEventListener('click', (e) => {
-            // Buborék effekt, hogy látszódjon a kattintás (opcionális, de jól néz ki)
-            createBeerBubbles(e.clientX, e.clientY);
-
-            secretClickCount++;
-            
-            // Töröljük az előző időzítőt, hogy ne nullázódjon le, ha gyorsan kattintasz
-            clearTimeout(secretClickTimer);
-
-            if (secretClickCount >= 5) {
-                // Ha megvan az 5 kattintás:
-                adminModal.classList.add('active'); 
-                document.body.style.overflow = 'hidden';
-                
-                // Reseteljük a számlálót
-                secretClickCount = 0;
-            } else {
-                // Ha 1 másodpercig nem kattint újra, nullázódik a számláló
-                secretClickTimer = setTimeout(() => {
-                    secretClickCount = 0;
-                }, 1000);
-            }
-        });
-    }
-
-    //adminBtn.addEventListener('click', () => { adminModal.classList.add('active'); document.body.style.overflow = 'hidden'; });
-    modalClose.addEventListener('click', closeAdminModal);
-    adminModal.addEventListener('click', e => { if (e.target === adminModal) closeAdminModal(); });
-    function closeAdminModal() { adminModal.classList.remove('active'); document.body.style.overflow = 'auto'; }
-    switchAuthLinks.forEach(link => { link.addEventListener('click', function(e) { e.preventDefault(); if (this.dataset.target === 'register') { loginCard.classList.remove('active'); setTimeout(() => registerCard.classList.add('active'), 300); } else { registerCard.classList.remove('active'); setTimeout(() => loginCard.classList.add('active'), 300); } }); });
-
-
-   // ======================================================
-// === EGYSÉGESÍTETT STORY / RECAP RENDSZER (ADMIN ÉS USER) ===
-// ======================================================
-
-// Segédfüggvény: Dátum biztonságos konvertálása
-function parseBeerDate(dateString) {
-    if (!dateString) return null;
-    // Megpróbáljuk ISO-ként (pl. 2023-10-10 12:00:00)
-    let d = new Date(dateString.replace(' ', 'T'));
-    // Ha nem sikerült, próbáljuk simán (pl. 2023. 10. 10.)
-    if (isNaN(d.getTime())) {
-        d = new Date(dateString);
-    }
-    return isNaN(d.getTime()) ? null : d;
-}
-
-// Segédfüggvény: Kezdő dátum kiszámolása
-function getStartDateForPeriod(period) {
-    const now = new Date();
-    let startDate = new Date();
-    switch (period) {
-        case 'weekly': startDate.setDate(now.getDate() - 7); break;
-        case 'monthly': startDate.setMonth(now.getMonth() - 1); break;
-        case 'quarterly': startDate.setMonth(now.getMonth() - 3); break;
-        case 'yearly': startDate.setFullYear(now.getFullYear() - 1); break;
-    }
-    return startDate;
-}
-
-
-
-// === 1. USER OLDALI KEZELŐ ===
-async function handleRecapPeriodClick(e) {
-    const button = e.target.closest('.recap-btn');
-    if (!button) return;
-    if (button.closest('#adminRecapControls')) return; // Admin gomboknál ne fusson
-
-    const period = button.dataset.period;
-    const container = document.getElementById('recapResultsContainer');
-    container.innerHTML = '<div class="recap-spinner"></div>';
-
-    currentRecapPeriod = period;
-    const __ctrl = button.closest('.recap-controls');
-    if (__ctrl) __ctrl.querySelectorAll('.recap-btn').forEach(b => b.classList.toggle('active', b === button));
-    const recapScope = currentRecapScope || 'beer';
-    const recapSource = recapScope === 'drink' ? (currentUserDrinks || [])
-        : recapScope === 'all' ? [...(currentUserBeers || []), ...(currentUserDrinks || [])]
-        : (currentUserBeers || []);
-    const scopeLabels = { beer: 'SÖR VISSZATEKINTŐ', drink: 'ITAL VISSZATEKINTŐ', all: 'SÖR + ITAL VISSZATEKINTŐ' };
-
-    setTimeout(() => {
+    // --- Kép mentése (megosztókártya és story) ---
+    async function saveElementAsImage(element, fileName, backgroundColor) {
+        if (typeof html2canvas === 'undefined') return showError('A képmentő könyvtár nem töltött be.');
         try {
-            const startDate = getStartDateForPeriod(period);
-            const now = new Date();
-
-            if (!recapSource || recapSource.length === 0) {
-                const __emptyMsg = { beer: 'Még nem értékeltél söröket. 🍺', drink: 'Még nem értékeltél italokat. 🍹', all: 'Még nincs egyetlen értékelésed sem. 🍻' };
-                container.innerHTML = `<p class="recap-no-results">${__emptyMsg[recapScope] || __emptyMsg.beer}</p>`;
-                return;
-            }
-
-            const filtered = recapSource.filter(beer => {
-                const d = parseBeerDate(beer.date);
-                return d && d >= startDate && d <= now;
+            const canvas = await html2canvas(element, {
+                backgroundColor,
+                scale: 2,
+                useCORS: true,
+                // a másolatban újraindulnának a beúszó animációk, és üres lenne a kép
+                onclone: (copy) => {
+                    const still = copy.createElement('style');
+                    still.textContent =
+                        '*, ::before, ::after { animation: none !important; transition: none !important; }';
+                    copy.head.append(still);
+                }
             });
-
-            if (filtered.length === 0) {
-                container.innerHTML = `<p class="recap-no-results">Ebben az időszakban nem volt aktivitás.</p>`;
-                return;
-            }
-
-            // (a részletes dashboard közvetlenül a nyers tételekből számol)
-            const recapTitle = getPeriodName(period);
-            
-            renderRecapDashboard(filtered, container, recapTitle, scopeLabels[recapScope]);
-
-        } catch (err) {
-            console.error(err);
-            container.innerHTML = `<p class="recap-no-results">Hiba történt. :(</p>`;
-        }
-    }, 500);
-}
-
-// Hatókör-választó (Sör / Ital / Mind) — újrarendereli az aktív időszakot
-function handleRecapScopeClick(e) {
-    const btn = e.target.closest('.recap-scope-btn');
-    if (!btn) return;
-    currentRecapScope = btn.dataset.scope || 'beer';
-    const wrap = btn.closest('.recap-scope');
-    if (wrap) wrap.querySelectorAll('.recap-scope-btn').forEach(b => b.classList.toggle('active', b === btn));
-    const active = document.querySelector('#recapControls .recap-btn.active');
-    if (active) active.click();
-}
-
-// === 2. ADMIN OLDALI KEZELŐ ===
-async function handleAdminRecapGenerate(period, button) {
-    const resultsContainer = document.getElementById('adminRecapResultsContainer');
-    
-    // UI Loading
-    const allButtons = button.closest('.recap-controls').querySelectorAll('.recap-btn');
-    allButtons.forEach(btn => btn.classList.remove('loading'));
-    button.classList.add('loading');
-    resultsContainer.innerHTML = '<div class="recap-spinner"></div>';
-
-    setTimeout(() => {
-        try {
-            // Szűrés a kiválasztott fül alapján (Közös/Gabz/Lajos)
-            let targetBeers = [];
-            if (currentAdminRecapView === 'common') {
-                targetBeers = [...beersData];
-            } else {
-                const filterKey = (currentAdminRecapView === 'gabz') ? 'admin1' : 'admin2';
-                targetBeers = beersData.filter(b => b.ratedBy === filterKey);
-            }
-
-            // Dátum szűrés
-            const startDate = getStartDateForPeriod(period);
-            const now = new Date();
-            
-            const filtered = targetBeers.filter(beer => {
-                const d = parseBeerDate(beer.date);
-                return d && d >= startDate && d <= now;
-            });
-
-            if (filtered.length === 0) {
-                resultsContainer.innerHTML = `<p class="recap-no-results">Nincs adat erre az időszakra.</p>`;
-                button.classList.remove('loading');
-                return;
-            }
-
-            // (a részletes dashboard közvetlenül a nyers tételekből számol)
-            // Cím módosítása, hogy látszódjon kiről van szó
-            const userLabels = { 'common': 'Közös', 'gabz': 'Gabz', 'lajos': 'Lajos' };
-            const recapTitle = `${userLabels[currentAdminRecapView]} - ${getPeriodName(period)}`;
-
-            // UGYANAZT a Story módot hívjuk meg!
-            renderRecapDashboard(filtered, resultsContainer, recapTitle);
-
+            const link = document.createElement('a');
+            link.download = fileName;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+            showSuccess('Kép elmentve!');
         } catch (error) {
-            console.error("Admin recap hiba:", error);
-            resultsContainer.innerHTML = `<p class="recap-no-results">Hiba történt.</p>`;
-        } finally {
-            button.classList.remove('loading');
+            console.error(error);
+            showError('Nem sikerült a kép mentése.');
         }
-    }, 500);
-}
-
-function getPeriodName(period) {
-    const names = { 'weekly': 'Heti', 'monthly': 'Havi', 'quarterly': 'Negyedéves', 'yearly': 'Éves' };
-    return names[period] || 'Összesítő';
-}
-
-// === STORY MODE RENDERER (ANIMÁCIÓ & HTML) ===
-let storyInterval;
-
-// ======================================================
-// === ÚJ: BŐVÍTETT RECAP STATISZTIKA (10 SLIDE LOGIKA) ===
-// ======================================================
-
-function calculateRecapStats(beers) {
-    if (!beers || beers.length === 0) return null;
-    
-    // 1. Adattisztítás
-    const validItems = beers.map(b => ({
-        ...b,
-        totalScore: parseFloat(b.totalScore) || 0,
-        avg: parseFloat(b.avg.toString().replace(',', '.')) || 0,
-        abv: parseFloat(b.beerPercentage || b.drinkPercentage) || 0,
-        look: parseFloat(b.look) || 0,
-        smell: parseFloat(b.smell) || 0,
-        taste: parseFloat(b.taste) || 0,
-        dateObj: parseBeerDate(b.date)
-    }));
-
-    const count = validItems.length;
-    const totalScoreSum = validItems.reduce((acc, b) => acc + b.totalScore, 0);
-    const avgScore = (totalScoreSum / count).toFixed(2);
-
-    // 2. Legjobb és Legrosszabb
-    const sortedByScore = [...validItems].sort((a, b) => b.totalScore - a.totalScore);
-    const bestItem = sortedByScore[0];
-    const worstItem = sortedByScore[sortedByScore.length - 1]; // Utolsó elem
-
-    // 3. Kategória / Típus elemzés
-    const typeCounts = validItems.reduce((acc, item) => {
-        const t = recapItemStyle(item);
-        acc[t] = (acc[t] || 0) + 1;
-        return acc;
-    }, {});
-    const favType = Object.keys(typeCounts).sort((a,b) => typeCounts[b] - typeCounts[a])[0];
-
-    // 4. Helyszín
-    const locCounts = validItems.reduce((acc, item) => {
-        const l = item.location || 'Ismeretlen';
-        acc[l] = (acc[l] || 0) + 1;
-        return acc;
-    }, {});
-    const favPlace = Object.keys(locCounts).sort((a,b) => locCounts[b] - locCounts[a])[0];
-
-    // 5. Időbeli elemzések (Hétvége vs Hétköznap + Napszak)
-    let weekendCount = 0;
-    let weekdayCount = 0;
-    let hourSum = 0;
-    let hourCount = 0;
-
-    validItems.forEach(item => {
-        if (item.dateObj) {
-            const day = item.dateObj.getDay(); // 0 = Vasárnap, 6 = Szombat
-            const hour = item.dateObj.getHours();
-            
-            if (day === 0 || day === 6 || day === 5) { // Péntek, Szombat, Vasárnap = Hétvége mód
-                weekendCount++;
-            } else {
-                weekdayCount++;
-            }
-            
-            hourSum += hour;
-            hourCount++;
-        }
-    });
-    
-    const avgHour = hourCount > 0 ? Math.floor(hourSum / hourCount) : 18;
-    
-    // Napszak szövegesen
-    let timeOfDay = "Délutáni lazító 🌇";
-    if (avgHour < 12) timeOfDay = "Reggeli korhely 🍳";
-    else if (avgHour >= 22 || avgHour < 4) timeOfDay = "Éjszakai bagoly 🦉";
-    else if (avgHour >= 18) timeOfDay = "Esti ínyenc 🌙";
-
-    // 6. Legerősebb tétel
-    const strongest = [...validItems].sort((a, b) => b.abv - a.abv)[0];
-
-    // 7. Érzékszervek átlaga
-    const sumLook = validItems.reduce((a,b) => a + b.look, 0);
-    const sumSmell = validItems.reduce((a,b) => a + b.smell, 0);
-    const sumTaste = validItems.reduce((a,b) => a + b.taste, 0);
-
-    return {
-        count,
-        avg: avgScore,
-        estLiters: (count * 0.5).toFixed(1), // Becslés: 0.5L / sör
-        best: { name: bestItem.beerName || bestItem.drinkName, score: bestItem.totalScore },
-        worst: { name: worstItem.beerName || worstItem.drinkName, score: worstItem.totalScore },
-        favType,
-        favPlace,
-        timing: {
-            weekend: weekendCount,
-            weekday: weekdayCount,
-            avgHour,
-            label: timeOfDay
-        },
-        strongest: { name: strongest.beerName || strongest.drinkName, abv: strongest.abv },
-        senses: {
-            look: (sumLook / count).toFixed(1),
-            smell: (sumSmell / count).toFixed(1),
-            taste: (sumTaste / count).toFixed(1)
-        }
-    };
-}
-
-// === ÚJ RENDERER: 10 SLIDE ===
-function renderStoryMode(data, container) {
-    // slide-anim-pop osztályokat használunk az animációkhoz
-    
-    // Számítjuk a százalékokat a VS slide-hoz
-    const totalDays = data.timing.weekend + data.timing.weekday;
-    const weekendPct = totalDays > 0 ? (data.timing.weekend / totalDays) * 100 : 50;
-    const weekdayPct = totalDays > 0 ? (data.timing.weekday / totalDays) * 100 : 50;
-
-    // Számítjuk a szélességeket a Senses slide-hoz (0-10 skála -> %)
-    const lookPct = data.senses.look * 10;
-    const smellPct = data.senses.smell * 10;
-    const tastePct = data.senses.taste * 10;
-
-    const html = `
-<div class="recap-story-container" id="storyContainer">
-    <button class="story-fullscreen-btn" onclick="toggleFullscreen()">⛶</button>
-
-    <div class="story-progress-container">
-        ${Array(10).fill(0).map((_, i) => `<div class="story-progress-bar" id="bar-${i}"><div class="story-progress-fill"></div></div>`).join('')}
-    </div>
-
-    <div class="story-nav-left" onclick="prevSlide()"></div>
-    <div class="story-nav-right" onclick="nextSlide()"></div>
-
-    <div class="story-slide active bg-gradient-1" id="slide-0">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Itt a ${escapeHtml(data.periodName)}!</h3>
-            <p class="story-text">Nézzük meg, mit műveltél...</p>
-            <div style="font-size: 5rem; margin: 30px;">🎬</div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-2" id="slide-1">
-        <div class="slide-anim-up">
-            <h3 class="story-title">Nem voltál szomjas!</h3>
-            <div class="story-big-number">${data.count}</div>
-            <p class="story-text">tételt kóstoltál meg.</p>
-            <br>
-            <p class="story-highlight" style="font-size: 1rem; color: #aaa;">Ez kb. <b>${data.estLiters} liter</b> folyadék! 🌊</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-3" id="slide-2">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">A "Fejbevágó" 🥊</h3>
-            <p class="story-text">A legerősebb tétel amit ittál:</p>
-            <div style="font-size: 4rem; font-weight: 800; color: #e74c3c; margin: 20px 0;">
-                ${data.strongest.abv}%
-            </div>
-            <p class="story-highlight">${escapeHtml(data.strongest.name)}</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-4" id="slide-3">
-        <div class="slide-anim-up">
-            <h3 class="story-title">A Törzshelyed 📍</h3>
-            <p class="story-text">Legtöbbször itt jártál:</p>
-            <div class="fame-card" style="margin-top: 30px; transform: scale(1.2);">
-                <div class="fame-user"><span class="fame-avatar">🏠</span></div>
-                <div class="fame-name" style="font-size: 1.5rem;">${escapeHtml(data.favPlace)}</div>
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-1" id="slide-4">
-        <h3 class="story-title">Mikor ittál?</h3>
-        <div class="story-vs-container">
-            <div class="story-vs-side">
-                <div class="vs-value">${data.timing.weekday}</div>
-                <div class="vs-bar" style="height: ${weekdayPct}%; background: #3498db;"></div>
-                <div class="vs-label">Hétköznap</div>
-            </div>
-            <div class="story-vs-side">
-                <div class="vs-value">${data.timing.weekend}</div>
-                <div class="vs-bar" style="height: ${weekendPct}%; background: #e74c3c;"></div>
-                <div class="vs-label">Hétvége</div>
-            </div>
-        </div>
-        <p class="story-text slide-anim-up" style="margin-top: 20px;">
-            ${data.timing.weekend > data.timing.weekday ? "Igazi hétvégi harcos vagy! 🎉" : "A munkanapok sem akadályoztak! 👔"}
-        </p>
-    </div>
-
-    <div class="story-slide bg-gradient-2" id="slide-5">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Az órád szerint...</h3>
-            <div class="time-display">
-                ${data.timing.avgHour}:00
-            </div>
-            <p class="story-text">Ez az átlagos kóstolási időd.</p>
-            <div class="story-highlight" style="font-size: 1.5rem; margin-top: 20px;">
-                ${data.timing.label}
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-4" id="slide-6">
-        <h3 class="story-title">Ízvilág Elemzés 🧬</h3>
-        <div class="sense-bar-container slide-anim-up">
-            <div class="sense-row">
-                <span class="sense-icon">👀</span>
-                <div class="sense-track"><div class="sense-fill" style="width: ${lookPct}%"></div></div>
-                <span class="sense-val">${data.senses.look}</span>
-            </div>
-            <div class="sense-row">
-                <span class="sense-icon">👃</span>
-                <div class="sense-track"><div class="sense-fill" style="width: ${smellPct}%"></div></div>
-                <span class="sense-val">${data.senses.smell}</span>
-            </div>
-            <div class="sense-row">
-                <span class="sense-icon">👅</span>
-                <div class="sense-track"><div class="sense-fill" style="width: ${tastePct}%"></div></div>
-                <span class="sense-val">${data.senses.taste}</span>
-            </div>
-        </div>
-        <p class="story-text" style="font-size: 0.9rem; color: #aaa;">(Átlagos pontszámok 0-10)</p>
-    </div>
-
-    <div class="story-slide bg-gradient-3" id="slide-7">
-        <div class="slide-anim-pop">
-            <h3 class="story-title">Ezt nem szeretted... 🤢</h3>
-            <div class="shame-card">
-                <div class="shame-title">${escapeHtml(data.worst.name)}</div>
-                <div class="shame-score">${data.worst.score}</div>
-                <div style="color: #555; font-style: italic;">Pontszám</div>
-            </div>
-            <p class="story-text">Reméljük, azóta ittál jobbat!</p>
-        </div>
-    </div>
-
-    <div class="story-slide bg-gradient-1" id="slide-8">
-        <div class="slide-anim-pop">
-            <h3 class="story-title" style="color: #ffd700;">👑 A Király 👑</h3>
-            <p class="story-text">Ez vitte a prímet:</p>
-            <div style="font-size: 5rem; margin: 10px 0;">🍺</div>
-            <span class="story-highlight" style="font-size: 2rem; line-height: 1.2;">
-                ${escapeHtml(data.best.name)}
-            </span>
-            <div class="recap-stat-value" style="color: #ffd700; margin-top: 15px;">
-                ${data.best.score} ⭐
-            </div>
-        </div>
-    </div>
-
-    <div class="story-slide active bg-gradient-2" id="slide-9" style="z-index: 30;"> 
-        <h3 class="story-title">Összegzés</h3>
-        
-        <div class="story-summary-grid" id="captureTarget" style="padding: 15px; border: 1px solid rgba(255,255,255,0.2); border-radius: 15px;">
-            <div class="summary-item">
-                <span class="summary-label">Mennyiség</span>
-                <span class="summary-value">${data.count} db</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Átlag</span>
-                <span class="summary-value" style="color: #ffd700;">${data.avg}</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Top Hely</span>
-                <span class="summary-value" style="font-size: 0.9rem;">${escapeHtml(data.favPlace)}</span>
-            </div>
-            <div class="summary-item">
-                <span class="summary-label">Top Típus</span>
-                <span class="summary-value" style="font-size: 0.9rem;">${escapeHtml(data.favType)}</span>
-            </div>
-            <div class="summary-item" style="grid-column: 1/-1; background: rgba(255,215,0,0.1); border: 1px solid #ffd700;">
-                <span class="summary-label" style="color: #ffd700;">🏆 A Kedvenc</span>
-                <span class="summary-value">${escapeHtml(data.best.name)}</span>
-            </div>
-        </div>
-        
-        <div class="story-actions">
-            <button class="story-btn btn-restart" onclick="startStory(0)">Újra ⟳</button>
-            <button class="story-btn btn-download" onclick="downloadRecap()">Kép Mentése 📥</button>
-        </div>
-    </div>
-</div>
-`;
-    
-    container.innerHTML = html;
-    
-    // Globális változók a léptetéshez
-    window.currentSlide = 0;
-    window.totalSlides = 10; // Most már 10 slide van!
-    startStory(0);
-}
-
-/* ============================================================
-   STATS.FM-STÍLUSÚ RÉSZLETES VISSZATEKINTŐ (DASHBOARD)
-   Új, adatgazdag recap nézet. A régi 10-slide-os story
-   "Story mód" gombbal továbbra is elérhető (renderStoryMode).
-   ============================================================ */
-
-window._recapCharts = window._recapCharts || {};
-window._lastRecapBeers = null;
-window._lastRecapTitle = '';
-
-function recapNum(v) {
-    if (v === null || v === undefined) return 0;
-    const n = parseFloat(String(v).replace(',', '.'));
-    return isNaN(n) ? 0 : n;
-}
-
-// A tétel "stílusa" a Stílusok statisztikához és a grafikonhoz.
-// Sörnél a "type" mező a stílus (pl. IPA). Italnál viszont a "type" csak a
-// jelleg (Alkoholos / Nem alkoholos), a tényleges fajtát a "category" tárolja
-// (pl. Energia ital, Bor, Whisky) — ezért italnál a kategóriát részesítjük előnyben.
-function recapItemStyle(b) {
-    const isDrink = !b.beerName && (b.drinkName != null || b.category != null);
-    const style = isDrink ? (b.category || b.type) : (b.type || b.category);
-    return (style && String(style).trim()) || 'Egyéb';
-}
-
-function ensureRecapCss() {
-    if (document.getElementById('recap-css-link')) return;
-    if (document.querySelector('link[href$="recap.css"]')) return;
-    const l = document.createElement('link');
-    l.rel = 'stylesheet';
-    l.href = 'recap.css';
-    l.id = 'recap-css-link';
-    document.head.appendChild(l);
-}
-
-// === ADATMOTOR: minden statisztika kiszámítása a nyers tételekből ===
-function buildRecapData(beers) {
-    const items = (beers || []).map(b => ({
-        name: b.beerName || b.drinkName || 'Ismeretlen',
-        type: recapItemStyle(b),
-        location: (b.location || 'Ismeretlen') || 'Ismeretlen',
-        abv: recapNum(b.beerPercentage || b.drinkPercentage),
-        look: recapNum(b.look),
-        smell: recapNum(b.smell),
-        taste: recapNum(b.taste),
-        total: recapNum(b.totalScore),
-        avg: recapNum(b.avg),
-        ratedBy: b.ratedBy || null,
-        date: parseBeerDate(b.date)
-    }));
-
-    const count = items.length;
-    const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
-    const withDate = items.filter(i => i.date);
-
-    const avgScore = count ? sum(items, i => i.avg) / count : 0;
-    const abvList = items.filter(i => i.abv > 0);
-    const avgAbv = abvList.length ? sum(abvList, i => i.abv) / abvList.length : 0;
-
-    const byAvg = [...items].sort((a, b) => (b.avg - a.avg) || (b.total - a.total));
-    const byAbv = [...abvList].sort((a, b) => b.abv - a.abv);
-
-    // Stílusok aggregálása
-    const typeAgg = {};
-    items.forEach(i => {
-        const t = typeAgg[i.type] || (typeAgg[i.type] = { name: i.type, count: 0, s: 0 });
-        t.count++; t.s += i.avg;
-    });
-    const topTypes = Object.values(typeAgg)
-        .map(t => ({ name: t.name, count: t.count, avg: t.count ? t.s / t.count : 0, pct: count ? (t.count / count) * 100 : 0 }))
-        .sort((a, b) => b.count - a.count);
-
-    // Helyszínek aggregálása
-    const locAgg = {};
-    items.forEach(i => {
-        const l = locAgg[i.location] || (locAgg[i.location] = { name: i.location, count: 0, s: 0 });
-        l.count++; l.s += i.avg;
-    });
-    const topLocations = Object.values(locAgg)
-        .map(l => ({ name: l.name, count: l.count, avg: l.count ? l.s / l.count : 0, pct: count ? (l.count / count) * 100 : 0 }))
-        .sort((a, b) => b.count - a.count);
-
-    // Pontszám-eloszlás (0..10, kerekítve)
-    const scoreBins = new Array(10).fill(0); // 1..10 pontskála
-    items.forEach(i => { scoreBins[Math.max(1, Math.min(10, Math.round(i.avg))) - 1]++; });
-
-    // Napok (hétfőtől) + órák + hétvége/hétköznap
-    const dow = new Array(7).fill(0);
-    const hours = new Array(24).fill(0);
-    let weekend = 0, weekday = 0;
-    withDate.forEach(i => {
-        const jsDay = i.date.getDay();          // 0 = vasárnap
-        dow[(jsDay + 6) % 7]++;                  // 0 = hétfő
-        hours[i.date.getHours()]++;
-        if (jsDay === 0 || jsDay === 5 || jsDay === 6) weekend++; else weekday++;
-    });
-    const avgHour = withDate.length ? Math.round(sum(withDate, i => i.date.getHours()) / withDate.length) : 18;
-
-    // Idővonal — granularitás a tartam alapján (nap / hét / hónap)
-    const times = withDate.map(i => i.date.getTime());
-    const firstDate = times.length ? new Date(Math.min.apply(null, times)) : null;
-    const lastDate = times.length ? new Date(Math.max.apply(null, times)) : null;
-    const spanDays = (firstDate && lastDate) ? Math.round((lastDate - firstDate) / 86400000) : 0;
-    let granularity = 'month';
-    if (spanDays <= 31) granularity = 'day';
-    else if (spanDays <= 130) granularity = 'week';
-    const mn = ['jan', 'feb', 'már', 'ápr', 'máj', 'jún', 'júl', 'aug', 'sze', 'okt', 'nov', 'dec'];
-    const tlMap = {};
-    withDate.forEach(i => {
-        const d = i.date; let key, label;
-        if (granularity === 'day') {
-            key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-            label = `${d.getMonth() + 1}.${d.getDate()}`;
-        } else if (granularity === 'week') {
-            const oj = new Date(d.getFullYear(), 0, 1);
-            const wk = Math.ceil((((d - oj) / 86400000) + oj.getDay() + 1) / 7);
-            key = `${d.getFullYear()}-W${String(wk).padStart(2, '0')}`;
-            label = `${wk}. hét`;
-        } else {
-            key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-            label = `${mn[d.getMonth()]} ${String(d.getFullYear()).slice(2)}`;
-        }
-        (tlMap[key] || (tlMap[key] = { key, label, count: 0 })).count++;
-    });
-    const timeline = Object.values(tlMap).sort((a, b) => (a.key < b.key ? -1 : 1));
-
-    // Aktív napok, legaktívabb nap, leghosszabb sorozat
-    const dayMap = {};
-    withDate.forEach(i => {
-        const k = `${i.date.getFullYear()}-${String(i.date.getMonth() + 1).padStart(2, '0')}-${String(i.date.getDate()).padStart(2, '0')}`;
-        dayMap[k] = (dayMap[k] || 0) + 1;
-    });
-    const dayKeys = Object.keys(dayMap).sort();
-    let biggestDay = { date: null, count: 0 };
-    dayKeys.forEach(k => { if (dayMap[k] > biggestDay.count) biggestDay = { date: k, count: dayMap[k] }; });
-    const dayIdx = k => Math.floor(Date.parse(k + 'T00:00:00Z') / 86400000);
-    let longest = 0, cur = 0, prev = null;
-    dayKeys.forEach(k => {
-        const idx = dayIdx(k);
-        cur = (prev !== null && idx - prev === 1) ? cur + 1 : 1;
-        if (cur > longest) longest = cur;
-        prev = idx;
-    });
-
-    // Érzékszervi átlagok + rekordok
-    const sensory = {
-        look: count ? sum(items, i => i.look) / count : 0,
-        smell: count ? sum(items, i => i.smell) / count : 0,
-        taste: count ? sum(items, i => i.taste) / count : 0
-    };
-    const maxBy = f => items.reduce((m, i) => (!m || f(i) > f(m) ? i : m), null);
-    const records = {
-        best: byAvg[0] || null,
-        worst: byAvg.length ? byAvg[byAvg.length - 1] : null,
-        strongest: byAbv[0] || null,
-        weakest: byAbv.length ? byAbv[byAbv.length - 1] : null,
-        bestLook: maxBy(i => i.look),
-        bestSmell: maxBy(i => i.smell),
-        bestTaste: maxBy(i => i.taste),
-        biggestDay
-    };
-
-    // Értékelők (admin közös nézet)
-    const raters = {};
-    items.forEach(i => { if (i.ratedBy) raters[i.ratedBy] = (raters[i.ratedBy] || 0) + 1; });
-
-    // Felismerések / "személyiség"
-    const insights = [];
-    if (avgScore >= 8) insights.push({ icon: '🧐', text: 'Igazi ínyenc — magas az átlagpontod.' });
-    else if (avgScore > 0 && avgScore <= 4 && count >= 3) insights.push({ icon: '🧪', text: 'Szigorú kritikus vagy.' });
-    if (weekend > weekday) insights.push({ icon: '🎉', text: 'Hétvégi harcos.' });
-    else if (weekday > weekend && withDate.length) insights.push({ icon: '👔', text: 'A hétköznapok sem állítanak meg.' });
-    if (withDate.length) {
-        if (avgHour >= 22 || avgHour < 4) insights.push({ icon: '🦉', text: 'Éjszakai bagoly.' });
-        else if (avgHour < 12) insights.push({ icon: '🍳', text: 'Reggeli korhely.' });
-        else if (avgHour >= 18) insights.push({ icon: '🌙', text: 'Esti ínyenc.' });
     }
-    if (topTypes.length >= 5) insights.push({ icon: '🌍', text: `Felfedező — ${topTypes.length} különböző stílus.` });
-    else if (topTypes[0] && topTypes[0].pct >= 60) insights.push({ icon: '❤️', text: `Hűséges: ${topTypes[0].name} a kedvenc stílusod.` });
-    if (longest >= 3) insights.push({ icon: '🔥', text: `${longest} napos sorozat!` });
-    if (records.strongest && records.strongest.abv >= 8) insights.push({ icon: '🥊', text: `Nem félsz az erőstől (${Math.round(records.strongest.abv * 10) / 10}%).` });
 
-    return {
-        count, avgScore, avgAbv, estLiters: count * 0.5,
-        uniqueTypes: topTypes.length, uniqueLocations: topLocations.length,
-        activeDays: dayKeys.length, longestStreak: longest,
-        topBeers: byAvg.slice(0, 8), topTypes, topLocations,
-        scoreBins, dow, hours, avgHour, weekend, weekday,
-        timeline, granularity, sensory, records, raters, insights,
-        firstDate, lastDate, spanDays, maxAbv: byAbv[0] ? byAbv[0].abv : 0
+    window.downloadRecapCard = () => saveElementAsImage($('recapShareCard'), 'sor-visszatekinto.png', null);
+
+    window.downloadRecap = async function () {
+        const story = $('storyContainer');
+        // A kezelőgombok ne kerüljenek rá a képre
+        const controls = story.querySelectorAll(
+            '.story-actions, .story-nav-left, .story-nav-right, .story-fullscreen-btn'
+        );
+        controls.forEach((el) => (el.style.display = 'none'));
+        await saveElementAsImage(story, `sor-recap-${new Date().getFullYear()}.png`, null);
+        controls.forEach((el) => (el.style.display = ''));
     };
-}
 
-// === DASHBOARD RENDERELŐ ===
-function renderRecapDashboard(beers, container, periodName, scopeLabel) {
-    ensureRecapCss();
+    // --- Story mód: 10 automatikusan lapozó dia ---
+    const STORY_SLIDES = 10;
+    let currentSlide = 0;
+    let storyInterval = null;
 
-    // A korábbi grafikonok megsemmisítése + registry nullázása. A container.innerHTML
-    // lecserélésekor a régi canvasok eltűnnek, de a Chart-példányok a window._recapCharts
-    // registryben maradnának — emiatt a buildRecapChart() early-returnölne, és nézet-/
-    // időszakváltáskor (pl. söritalok) az új grafikonok nem rajzolódnának ki.
-    if (window._recapCharts) {
-        Object.keys(window._recapCharts).forEach(k => {
-            try { window._recapCharts[k].destroy(); } catch (e) {}
+    window.openRecapStory = function () {
+        if (!lastRecap) return showError('Nincs adat a story módhoz.');
+        closeRecapStory();
+        const overlay = document.createElement('div');
+        overlay.id = 'recapStoryOverlay';
+        overlay.innerHTML = `
+            ${storyHtml(calculateStoryStats(lastRecap.beers), lastRecap.title)}
+            <button type="button" class="icb story-close" onclick="closeRecapStory()" aria-label="Bezárás">${SorUi.icon('x')}</button>`;
+        document.body.appendChild(overlay);
+        document.addEventListener('keydown', handleStoryKeys);
+        startStory(0);
+    };
+
+    window.closeRecapStory = function () {
+        clearInterval(storyInterval);
+        if (isFullscreen()) document.exitFullscreen?.();
+        document.body.appendChild(beerCursor); // teljes képernyőn a story-ba került
+        $('recapStoryOverlay')?.remove();
+        document.removeEventListener('keydown', handleStoryKeys);
+    };
+
+    function handleStoryKeys({ key }) {
+        if (key === 'Escape') closeRecapStory();
+        else if (key === 'ArrowRight') nextSlide();
+        else if (key === 'ArrowLeft') prevSlide();
+    }
+
+    window.startStory = (index) => showSlide(index);
+    window.nextSlide = () => showSlide(currentSlide + 1);
+    window.prevSlide = () => showSlide(currentSlide - 1);
+
+    function showSlide(index) {
+        if (index < 0 || index >= STORY_SLIDES) return;
+        currentSlide = index;
+        document.querySelectorAll('.story-slide').forEach((slide, i) => slide.classList.toggle('active', i === index));
+
+        let activeFill;
+        document.querySelectorAll('.story-progress-bar').forEach((bar, i) => {
+            bar.classList.toggle('active', i === index);
+            bar.classList.toggle('completed', i < index);
+            const fill = bar.querySelector('.story-progress-fill');
+            fill.style.width = i < index ? '100%' : '0%';
+            if (i === index) activeFill = fill;
         });
+
+        // 4 másodperc diánként; az utolsó nem lapoz tovább
+        clearInterval(storyInterval);
+        let progress = 0;
+        storyInterval = setInterval(() => {
+            activeFill.style.width = `${++progress}%`;
+            if (progress < 100) return;
+            clearInterval(storyInterval);
+            showSlide(index + 1);
+        }, 40);
     }
-    window._recapCharts = {};
 
-    const R = buildRecapData(beers);
-    window._lastRecapBeers = beers;
-    window._lastRecapTitle = periodName || 'Visszatekintő';
+    const isFullscreen = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
 
-    const f1 = n => (Math.round(n * 10) / 10).toFixed(1);
-    const f2 = n => (Math.round(n * 100) / 100).toFixed(2);
-    const esc = t => escapeHtml(String(t == null ? '' : t));
-    const dr = d => d ? `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}` : '';
-    const rangeTxt = (R.firstDate && R.lastDate) ? `${dr(R.firstDate)} – ${dr(R.lastDate)}` : '';
-    const fmtDay = k => { if (!k) return ''; const p = k.split('-'); return `${parseInt(p[1], 10)}.${parseInt(p[2], 10)}`; };
+    window.toggleFullscreen = function () {
+        const story = $('storyContainer');
+        if (isFullscreen()) (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+        else (story.requestFullscreen || story.webkitRequestFullscreen)?.call(story);
+    };
 
-    const kpi = (ico, val, lbl) => `<div class="sfm-kpi"><div class="sfm-kpi-ico">${ico}</div><div class="sfm-kpi-val sfm-num">${val}</div><div class="sfm-kpi-lbl">${lbl}</div></div>`;
-    const empty = '<p class="sfm-empty">Nincs adat.</p>';
-    const medal = ['🥇', '🥈', '🥉'];
+    // A kurzor csak akkor látszik teljes képernyőn, ha a kinagyított elemen belül van
+    function handleFullscreenChange() {
+        const button = document.querySelector('.story-fullscreen-btn');
+        if (button) button.innerHTML = SorUi.icon(isFullscreen() ? 'x' : 'expand');
+        ((isFullscreen() && $('storyContainer')) || document.body).appendChild(beerCursor);
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
-    const topBeersHtml = R.topBeers.map((b, i) => `
-        <div class="sfm-item">
-            <div class="sfm-rank">${i < 3 ? medal[i] : (i + 1)}</div>
-            <div class="sfm-item-main">
-                <div class="sfm-item-name">${esc(b.name)}</div>
-                <div class="sfm-item-meta">
-                    <span class="sfm-chip">${esc(b.type)}</span>
-                    ${b.abv > 0 ? `<span class="sfm-chip ghost">${f1(b.abv)}%</span>` : ''}
-                    <span class="sfm-item-loc">📍 ${esc(b.location)}</span>
+    function calculateStoryStats(beers) {
+        const count = beers.length;
+        const average = (field) => sumBy(beers, (beer) => toNumber(beer[field])) / count;
+        const describe = (beer) => ({
+            name: itemName(beer),
+            score: toNumber(beer.avg),
+            abv: itemAbv(beer),
+            look: SorUi.lookOf(beer)
+        });
+
+        const byScore = [...beers].sort((a, b) => toNumber(b.totalScore) - toNumber(a.totalScore));
+        const dates = beers.map((beer) => parseBeerDate(beer.date)).filter(Boolean);
+        const weekend = dates.filter(isWeekend).length;
+        const avgHour = dates.length ? Math.floor(sumBy(dates, (date) => date.getHours()) / dates.length) : 18;
+
+        let timeLabel = 'Délutáni lazító';
+        if (avgHour < 12) timeLabel = 'Reggeli korhely';
+        else if (avgHour >= 22) timeLabel = 'Éjszakai bagoly';
+        else if (avgHour >= 18) timeLabel = 'Esti ínyenc';
+
+        return {
+            count,
+            avg: average('avg'),
+            estLiters: count * 0.5,
+            top: byScore.slice(0, 3).map(describe),
+            best: describe(byScore[0]),
+            worst: describe(byScore[count - 1]),
+            strongest: describe(maxBy(beers, itemAbv)),
+            favType: rankedCounts(beers, recapItemStyle)[0][0],
+            favPlace: rankedCounts(beers, (beer) => beer.location || 'Ismeretlen')[0][0],
+            timing: { weekend, weekday: dates.length - weekend, avgHour, label: timeLabel },
+            senses: SENSES.map(({ field, label }) => ({ label, value: average(field) }))
+        };
+    }
+
+    /* A diák [háttérszín, betűszín, tartalom] hármasok. Itt is csak sima színek lehetnek,
+       mert az utolsó dia képként menthető (lásd a megosztókártyát). */
+    function storySlides(data, periodName) {
+        const one = (n) => formatNumber(n, 1);
+        const { weekend, weekday, avgHour, label } = data.timing;
+        const dayShare = (days) => (weekend + weekday > 0 ? (days / (weekend + weekday)) * 100 : 50);
+        const glass = ({ score, look }) => SorUi.glass(score, look, { flat: true });
+        const three = (columns) => `<div class="story-three">${columns.join('')}</div>`;
+        const [DARK, CREAM] = ['#26120a', '#ffefd2'];
+
+        return [
+            [
+                '#ffbf1f',
+                DARK,
+                `<h3>${escapeHtml(periodName)} visszatekintő</h3>${three(data.top.map((beer) => `<div>${glass(beer)}</div>`))}<p>Nézzük, mi minden került a poharadba.</p>`
+            ],
+            [
+                '#2a3bff',
+                '#ffffff',
+                `<h3>Nem voltál szomjas!</h3><div class="story-big-number">${data.count}</div><p>tételt kóstoltál, ez nagyjából <b>${one(data.estLiters)} liter</b>.</p>`
+            ],
+            [
+                '#cf2342',
+                '#ffffff',
+                `<h3>A legerősebb, amit ittál</h3><div class="story-big-number">${formatNumber(data.strongest.abv)}%</div><p>${escapeHtml(data.strongest.name)}</p>`
+            ],
+            [
+                '#f3dcb2',
+                DARK,
+                `<h3>A törzshelyed</h3><div class="story-name">${escapeHtml(data.favPlace)}</div><p>Itt kóstoltál a legtöbbször.</p>`
+            ],
+            [
+                '#3a1609',
+                CREAM,
+                `<h3>Mikor ittál?</h3>
+                <div class="story-vs">
+                    <div><b>${weekday}</b><i style="height: ${dayShare(weekday)}%; background: #ffbf1f"></i>Hétköznap</div>
+                    <div><b>${weekend}</b><i style="height: ${dayShare(weekend)}%; background: #ff7a5c"></i>Hétvége</div>
                 </div>
-            </div>
-            <div class="sfm-score">${f1(b.avg)}<span>/10</span></div>
-        </div>`).join('');
-
-    const maxTypeCount = R.topTypes.length ? R.topTypes[0].count : 1;
-    const typesHtml = R.topTypes.slice(0, 8).map(t => `
-        <div class="sfm-genre">
-            <div class="sfm-genre-top"><span class="sfm-genre-name">${esc(t.name)}</span><span class="sfm-genre-val">${t.count} db · ⌀ ${f1(t.avg)}</span></div>
-            <div class="sfm-bar"><div class="sfm-bar-fill" style="width:${(t.count / maxTypeCount) * 100}%"></div></div>
-        </div>`).join('');
-
-    const locHtml = R.topLocations.slice(0, 6).map((l, i) => `
-        <div class="sfm-item compact">
-            <div class="sfm-rank small">${i + 1}</div>
-            <div class="sfm-item-main"><div class="sfm-item-name">${esc(l.name)}</div><div class="sfm-item-meta"><span class="sfm-item-loc">⌀ ${f1(l.avg)} pont</span></div></div>
-            <div class="sfm-count">${l.count}<span>db</span></div>
-        </div>`).join('');
-
-    const rec = R.records;
-    const recCard = (ico, lbl, item, valTxt) => item ? `
-        <div class="sfm-record">
-            <div class="sfm-record-ico">${ico}</div>
-            <div class="sfm-record-body"><div class="sfm-record-lbl">${lbl}</div><div class="sfm-record-name">${esc(item.name)}</div></div>
-            <div class="sfm-record-val">${valTxt}</div>
-        </div>` : '';
-    const recordsHtml = [
-        recCard('👑', 'Legjobb', rec.best, rec.best ? f1(rec.best.avg) : ''),
-        recCard('💀', 'Leggyengébb', rec.worst, rec.worst ? f1(rec.worst.avg) : ''),
-        recCard('🥊', 'Legerősebb', rec.strongest, rec.strongest ? f1(rec.strongest.abv) + '%' : ''),
-        recCard('🪶', 'Leglágyabb', rec.weakest, rec.weakest ? f1(rec.weakest.abv) + '%' : ''),
-        recCard('👀', 'Legszebb', rec.bestLook, rec.bestLook ? f1(rec.bestLook.look) : ''),
-        recCard('👅', 'Legízletesebb', rec.bestTaste, rec.bestTaste ? f1(rec.bestTaste.taste) : '')
-    ].join('');
-    const bigDayHtml = (rec.biggestDay && rec.biggestDay.date)
-        ? `<div class="sfm-record wide"><div class="sfm-record-ico">📆</div><div class="sfm-record-body"><div class="sfm-record-lbl">Legaktívabb nap</div><div class="sfm-record-name">${fmtDay(rec.biggestDay.date)}</div></div><div class="sfm-record-val">${rec.biggestDay.count} db</div></div>`
-        : '';
-
-    let ratersHtml = '';
-    const rk = Object.keys(R.raters);
-    if (rk.length > 1) {
-        const lbl = { admin1: 'Gabz', admin2: 'Lajos' };
-        ratersHtml = `<div class="sfm-section"><div class="sfm-section-head"><h4>👥 Ki értékelte?</h4></div><div class="sfm-raters">${rk.map(k => `<div class="sfm-rater"><span class="sfm-rater-name">${esc(lbl[k] || k)}</span><span class="sfm-rater-count">${R.raters[k]} db</span></div>`).join('')}</div></div>`;
+                <p>${weekend > weekday ? 'Igazi hétvégi harcos vagy!' : 'A munkanapok sem akadályoztak!'}</p>`
+            ],
+            [
+                '#ff7a5c',
+                DARK,
+                `<h3>${label}</h3><div class="story-big-number">${avgHour}:00</div><p>Átlagosan ekkor kóstolsz.</p>`
+            ],
+            [
+                '#5ec2b0',
+                DARK,
+                `<h3>Mire adsz sok pontot?</h3>${three(data.senses.map(({ label: sense, value }) => `<div>${SorUi.glass(value, data.best.look, { flat: true, form: 'pint' })}<b>${one(value)}</b>${sense}</div>`))}<p>Átlagok 0 és 10 között.</p>`
+            ],
+            [
+                '#5e2a12',
+                CREAM,
+                `<h3>Ezt nem szeretted</h3>${glass(data.worst)}<div class="story-name">${escapeHtml(data.worst.name)}</div><p>${one(data.worst.score)} pont. Reméljük, azóta ittál jobbat!</p>`
+            ],
+            [
+                '#ffbf1f',
+                DARK,
+                `<h3>És a győztes:</h3>${glass(data.best)}<div class="story-name">${escapeHtml(data.best.name)}</div><p>${one(data.best.score)} ponttal.</p>`
+            ],
+            [
+                '#3a1609',
+                CREAM,
+                `<h3>Összegzés</h3>
+                ${three(data.top.map((beer) => `<div>${glass(beer)}<b>${one(beer.score)}</b>${escapeHtml(beer.name)}</div>`))}
+                <div class="story-summary" id="captureTarget">
+                    ${[
+                        ['Mennyiség', `${data.count} db`],
+                        ['Átlag', formatNumber(data.avg, 2)],
+                        ['Top hely', data.favPlace],
+                        ['Top típus', data.favType]
+                    ]
+                        .map(([name, value]) => `<div><span>${name}</span><b>${escapeHtml(value)}</b></div>`)
+                        .join('')}
+                </div>
+                <div class="story-actions">
+                    <button type="button" onclick="startStory(0)">${SorUi.icon('refresh')}Újra</button>
+                    <button type="button" onclick="downloadRecap()">${SorUi.icon('download')}Kép mentése</button>
+                </div>`
+            ]
+        ];
     }
 
-    const insightsHtml = R.insights.length
-        ? `<div class="sfm-section"><div class="sfm-section-head"><h4>✨ Rólad árulkodik</h4></div><div class="sfm-insights">${R.insights.map(i => `<div class="sfm-insight"><span>${i.icon}</span>${esc(i.text)}</div>`).join('')}</div></div>`
-        : '';
-
-    const top = R.topBeers[0], topType = R.topTypes[0], topLoc = R.topLocations[0];
-    const shareCardHtml = `
-        <div class="sfm-share-card" id="recapShareCard">
-            <div class="sfm-share-head">
-                <div class="sfm-share-brand">🍺 Sör Visszatekintő</div>
-                <div class="sfm-share-period">${esc(periodName)}${rangeTxt ? ` · ${rangeTxt}` : ''}</div>
+    const storyHtml = (data, periodName) => `
+        <div class="recap-story-container" id="storyContainer">
+            <div class="story-progress-container">
+                ${'<div class="story-progress-bar"><div class="story-progress-fill"></div></div>'.repeat(STORY_SLIDES)}
             </div>
-            <div class="sfm-share-big">
-                <div><div class="sfm-share-num">${R.count}</div><div class="sfm-share-lbl">kóstolás</div></div>
-                <div><div class="sfm-share-num">${f2(R.avgScore)}</div><div class="sfm-share-lbl">átlagpont</div></div>
-                <div><div class="sfm-share-num">${f1(R.estLiters)}L</div><div class="sfm-share-lbl">becsült</div></div>
-            </div>
-            <div class="sfm-share-rows">
-                ${top ? `<div class="sfm-share-row"><span>👑 Kedvenc</span><b>${esc(top.name)} · ${f1(top.avg)}</b></div>` : ''}
-                ${topType ? `<div class="sfm-share-row"><span>🧬 Top stílus</span><b>${esc(topType.name)}</b></div>` : ''}
-                ${topLoc ? `<div class="sfm-share-row"><span>📍 Törzshely</span><b>${esc(topLoc.name)}</b></div>` : ''}
-                ${rec.strongest ? `<div class="sfm-share-row"><span>🥊 Legerősebb</span><b>${f1(rec.strongest.abv)}%</b></div>` : ''}
-            </div>
-            <div class="sfm-share-foot">${R.uniqueTypes} stílus · ${R.uniqueLocations} helyszín · ${R.activeDays} aktív nap</div>
+            <button type="button" class="story-nav-left" onclick="prevSlide()" aria-label="Előző dia"></button>
+            <button type="button" class="story-nav-right" onclick="nextSlide()" aria-label="Következő dia"></button>
+            <button type="button" class="icb story-fullscreen-btn" onclick="toggleFullscreen()" aria-label="Teljes képernyő">${SorUi.icon('expand')}</button>
+            ${storySlides(data, periodName)
+                .map(
+                    ([background, color, content], i) =>
+                        `<div class="story-slide ${color === '#26120a' ? '' : 'on-dark'}" id="slide-${i}" style="background: ${background}; color: ${color}">${content}</div>`
+                )
+                .join('')}
         </div>`;
 
-    container.innerHTML = `
-    <div class="sfm-recap" id="sfmRecap">
-        <div class="sfm-hero">
-            <div class="sfm-hero-left">
-                <div class="sfm-hero-eyebrow">${esc(scopeLabel || 'SÖR VISSZATEKINTŐ')}</div>
-                <h2 class="sfm-hero-title">${esc(periodName)}</h2>
-                ${rangeTxt ? `<div class="sfm-hero-sub">${rangeTxt}</div>` : ''}
-            </div>
-            <div class="sfm-hero-badge"><span class="sfm-hero-num sfm-num">${R.count}</span><span class="sfm-hero-num-lbl">tétel</span></div>
-        </div>
+    // ============================================================
+    // LEBEGŐ (+) GOMB, SEGÍTSÉG, DOKUMENTUMOK
+    // ============================================================
 
-        <div class="sfm-actions">
-            <button class="sfm-btn primary" type="button" onclick="openRecapStory()">📲 Story mód</button>
-            <button class="sfm-btn" type="button" onclick="downloadRecapCard()">📥 Kép mentése</button>
-        </div>
-
-        <div class="sfm-kpis">
-            ${kpi('🍺', R.count, 'Kóstolás')}
-            ${kpi('⭐', f2(R.avgScore), 'Átlagpont')}
-            ${kpi('🌊', f1(R.estLiters) + ' L', 'Becsült mennyiség')}
-            ${kpi('🧬', R.uniqueTypes, 'Stílus')}
-            ${kpi('📍', R.uniqueLocations, 'Helyszín')}
-            ${kpi('🥃', f1(R.avgAbv) + '%', 'Átlag alkohol')}
-            ${kpi('📅', R.activeDays, 'Aktív nap')}
-            ${kpi('🔥', R.longestStreak, 'Sorozat')}
-        </div>
-
-        <div class="sfm-grid-2">
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🏆 Legjobb tételeid</h4><span class="sfm-section-sub">pont szerint</span></div>
-                <div class="sfm-list">${topBeersHtml || empty}</div>
-            </div>
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🧬 Stílusok</h4><span class="sfm-section-sub">top ${Math.min(R.topTypes.length, 8)}</span></div>
-                <div class="sfm-genres">${typesHtml || empty}</div>
-            </div>
-        </div>
-
-        <div class="sfm-grid-2">
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>📍 Törzshelyeid</h4></div>
-                <div class="sfm-list">${locHtml || empty}</div>
-            </div>
-            <div class="sfm-section">
-                <div class="sfm-section-head"><h4>🎖️ Rekordok</h4></div>
-                <div class="sfm-records">${(recordsHtml + bigDayHtml) || empty}</div>
-            </div>
-        </div>
-
-        ${ratersHtml}
-
-        <div class="sfm-section">
-            <div class="sfm-section-head"><h4>📈 Részletes grafikonok</h4></div>
-            <div class="sfm-charts">
-                <div class="sfm-chart-card wide"><div class="sfm-chart-title">Aktivitás az időszakban</div><div class="sfm-canvas-wrap"><canvas id="recapChartTimeline"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Pontszám-eloszlás</div><div class="sfm-canvas-wrap"><canvas id="recapChartScores"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Stílus-megoszlás</div><div class="sfm-canvas-wrap"><canvas id="recapChartTypes"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Mely napokon?</div><div class="sfm-canvas-wrap"><canvas id="recapChartDow"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Mely órákban?</div><div class="sfm-canvas-wrap"><canvas id="recapChartHours"></canvas></div></div>
-                <div class="sfm-chart-card"><div class="sfm-chart-title">Érzékszervi profil</div><div class="sfm-canvas-wrap"><canvas id="recapChartSensory"></canvas></div></div>
-            </div>
-        </div>
-
-        ${insightsHtml}
-
-        ${shareCardHtml}
-    </div>`;
-
-    setupRecapReveal(container, R);
-}
-
-// === GRAFIKONOK (Chart.js) ===
-function recapChartTheme() {
-    const css = getComputedStyle(document.documentElement);
-    const pick = (n, fb) => { const v = (css.getPropertyValue(n) || '').trim(); return v || fb; };
-    const accent = pick('--accent-color', pick('--accent', '#8a73ff'));
-    return {
-        accent,
-        gold: pick('--gold', '#fcd34d'),
-        grid: 'rgba(255,255,255,0.08)',
-        tick: '#b9b9cc',
-        palette: ['#8a73ff', '#22d3ee', '#f472b6', '#fcd34d', '#34d399', '#fb923c', '#60a5fa', '#f87171'],
-        hexA(hex, a) {
-            hex = (hex || '').trim();
-            if (hex.charAt(0) === '#') {
-                let h = hex.slice(1);
-                if (h.length === 3) h = h.split('').map(c => c + c).join('');
-                const n = parseInt(h, 16);
-                return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-            }
-            return hex;
-        }
-    };
-}
-
-// Egyetlen grafikon megépítése id alapján (lazy: csak amikor a felhasználó odagörget)
-function buildRecapChart(id, R) {
-    if (typeof Chart === 'undefined') return;
-    const el = document.getElementById(id);
-    if (!el || window._recapCharts[id]) return;
-    const T = recapChartTheme();
-    const { accent, gold, grid, tick, palette } = T;
-    try { Chart.defaults.color = tick; Chart.defaults.font.family = "'Poppins', sans-serif"; } catch (e) {}
-    const baseOpts = o => {
-        o = o || {};
-        return {
-            responsive: true, maintainAspectRatio: false,
-            animation: { duration: 1100, easing: 'easeOutQuart' },
-            plugins: { legend: o.legend === false ? { display: false } : { labels: { color: tick } }, tooltip: { enabled: true } },
-            scales: {
-                y: { beginAtZero: true, ticks: { color: tick, precision: 0 }, grid: { color: grid } },
-                x: { ticks: { color: tick, maxRotation: 0, autoSkip: true }, grid: { display: false } }
-            }
-        };
-    };
-    let cfg;
-    switch (id) {
-        case 'recapChartTimeline':
-            cfg = { type: 'line', data: { labels: R.timeline.map(t => t.label), datasets: [{ label: 'Kóstolások', data: R.timeline.map(t => t.count), borderColor: accent, backgroundColor: ctx => { const c = ctx.chart.ctx; const g = c.createLinearGradient(0, 0, 0, 200); g.addColorStop(0, T.hexA(accent, 0.45)); g.addColorStop(1, T.hexA(accent, 0)); return g; }, fill: true, tension: 0.4, pointRadius: 3, pointBackgroundColor: accent }] }, options: baseOpts({ legend: false }) };
-            break;
-        case 'recapChartScores':
-            cfg = { type: 'bar', data: { labels: R.scoreBins.map((_, i) => i + 1), datasets: [{ data: R.scoreBins, backgroundColor: R.scoreBins.map((_, i) => T.hexA(gold, 0.32 + i * 0.06)), borderRadius: 5 }] }, options: baseOpts({ legend: false }) };
-            break;
-        case 'recapChartTypes': {
-            const tt = R.topTypes.slice(0, 7);
-            const other = R.topTypes.slice(7).reduce((a, t) => a + t.count, 0);
-            const tL = tt.map(t => t.name), tV = tt.map(t => t.count);
-            if (other > 0) { tL.push('Egyéb'); tV.push(other); }
-            cfg = { type: 'doughnut', data: { labels: tL, datasets: [{ data: tV, backgroundColor: palette, borderWidth: 0 }] }, options: { responsive: true, maintainAspectRatio: false, cutout: '60%', animation: { animateRotate: true, animateScale: true, duration: 1100 }, plugins: { legend: { position: 'right', labels: { color: tick, boxWidth: 12, padding: 8, font: { size: 11 } } } } } };
-            break;
-        }
-        case 'recapChartDow':
-            cfg = { type: 'bar', data: { labels: ['Hét', 'Kedd', 'Sze', 'Csü', 'Pén', 'Szo', 'Vas'], datasets: [{ data: R.dow, backgroundColor: T.hexA(accent, 0.6), borderRadius: 5 }] }, options: baseOpts({ legend: false }) };
-            break;
-        case 'recapChartHours':
-            cfg = { type: 'bar', data: { labels: R.hours.map((_, i) => i), datasets: [{ data: R.hours, backgroundColor: T.hexA('#22d3ee', 0.55), borderRadius: 3 }] }, options: baseOpts({ legend: false }) };
-            break;
-        case 'recapChartSensory':
-            cfg = { type: 'radar', data: { labels: ['Külalak 👀', 'Illat 👃', 'Íz 👅'], datasets: [{ data: [R.sensory.look, R.sensory.smell, R.sensory.taste], backgroundColor: T.hexA(accent, 0.2), borderColor: accent, pointBackgroundColor: '#fff', pointRadius: 4 }] }, options: { responsive: true, maintainAspectRatio: false, animation: { duration: 1100 }, plugins: { legend: { display: false } }, scales: { r: { min: 0, max: 10, ticks: { stepSize: 2, color: tick, backdropColor: 'transparent' }, grid: { color: grid }, angleLines: { color: grid }, pointLabels: { color: tick, font: { size: 12 } } } } } };
-            break;
-        default: return;
+    const fabContainer = $('fabContainer');
+    function toggleFabMenu(isOpen) {
+        fabContainer.classList.toggle('active', isOpen);
+        $('fabMainBtn').setAttribute('aria-expanded', isOpen);
     }
-    window._recapCharts[id] = new Chart(el.getContext('2d'), cfg);
-}
+    const closeFabMenu = () => toggleFabMenu(false);
 
-// Minden hátralévő grafikon megépítése (fallback / reduced-motion eset)
-function renderRecapCharts(R) {
-    ['recapChartTimeline', 'recapChartScores', 'recapChartTypes', 'recapChartDow', 'recapChartHours', 'recapChartSensory']
-        .forEach(id => buildRecapChart(id, R));
-}
-
-// Görgetésre megjelenő animáció + szám-felpörgetés + lazy grafikonépítés
-function setupRecapReveal(container, R) {
-    const root = container.querySelector('.sfm-recap') || container;
-    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    // Korábbi observer leállítása (időszak-/hatókörváltáskor)
-    if (window._recapObserver) { try { window._recapObserver.disconnect(); } catch (e) {} window._recapObserver = null; }
-
-    // Grafikon-kártyák összekötése a vászon azonosítójával
-    root.querySelectorAll('.sfm-chart-card').forEach(card => {
-        const cv = card.querySelector('canvas');
-        if (cv) card.dataset.recapChart = cv.id;
-    });
-
-    // Reveal-célok kijelölése
-    const targets = [];
-    const hero = root.querySelector('.sfm-hero'); if (hero) targets.push(hero);
-    root.querySelectorAll('.sfm-kpi').forEach(el => targets.push(el));
-    root.querySelectorAll('.sfm-section').forEach(sec => { if (!sec.querySelector('.sfm-charts')) targets.push(sec); });
-    root.querySelectorAll('.sfm-chart-card').forEach(el => targets.push(el));
-    root.querySelectorAll('.sfm-insight').forEach(el => targets.push(el));
-
-    const revealNow = el => {
-        el.classList.add('in');
-        if (el.querySelectorAll) el.querySelectorAll('.sfm-num').forEach(countUpRecap);
-        const cid = el.dataset && el.dataset.recapChart;
-        if (cid) buildRecapChart(cid, R);
-    };
-
-    if (reduce || !('IntersectionObserver' in window)) {
-        targets.forEach(revealNow);
-        renderRecapCharts(R);
-        return;
-    }
-
-    // Kezdő (rejtett) állapot + lépcsőzetes késleltetés a KPI-knál
-    targets.forEach(el => el.classList.add('sfm-reveal'));
-    let k = 0;
-    root.querySelectorAll('.sfm-kpi').forEach(el => { el.style.transitionDelay = (k++ * 55) + 'ms'; });
-
-    const io = new IntersectionObserver((entries, obs) => {
-        entries.forEach(en => {
-            if (!en.isIntersecting) return;
-            const el = en.target;
-            el.classList.add('in');
-            if (el.querySelectorAll) el.querySelectorAll('.sfm-num').forEach(countUpRecap);
-            const cid = el.dataset && el.dataset.recapChart;
-            if (cid) setTimeout(() => buildRecapChart(cid, R), 140);
-            obs.unobserve(el);
-        });
-    }, { threshold: 0.12, rootMargin: '0px 0px -6% 0px' });
-
-    targets.forEach(el => io.observe(el));
-    window._recapObserver = io;
-
-    // Biztonsági háló: 2,8 mp után minden jelenjen meg
-    setTimeout(() => {
-        targets.forEach(el => { if (!el.classList.contains('in')) revealNow(el); });
-    }, 2800);
-}
-
-// Szám felpörgetése 0-ról a végértékre (a szövegből parse-olva a formátumot)
-function countUpRecap(el) {
-    if (el._recapCounted) return;
-    el._recapCounted = true;
-    const raw = (el.textContent || '').trim();
-    const m = raw.match(/^(\D*?)(-?\d+(?:[.,]\d+)?)(.*)$/);
-    if (!m) return;
-    const prefix = m[1] || '';
-    const numStr = m[2];
-    const suffix = m[3] || '';
-    const useComma = numStr.indexOf(',') !== -1;
-    const to = parseFloat(numStr.replace(',', '.'));
-    const dec = (numStr.split(/[.,]/)[1] || '').length;
-    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduce || isNaN(to)) return;
-    const fmt = v => { let s = v.toFixed(dec); if (useComma) s = s.replace('.', ','); return prefix + s + suffix; };
-    const dur = 900, t0 = performance.now();
-    const ease = x => 1 - Math.pow(1 - x, 3);
-    const step = now => {
-        const p = Math.min(1, (now - t0) / dur);
-        el.textContent = fmt(to * ease(p));
-        if (p < 1) requestAnimationFrame(step);
-        else el.textContent = raw;
-    };
-    requestAnimationFrame(step);
-}
-
-// === MEGOSZTHATÓ KÉP MENTÉSE ===
-window.downloadRecapCard = function () {
-    const el = document.getElementById('recapShareCard');
-    if (!el) return;
-    if (typeof html2canvas === 'undefined') { if (typeof showError === 'function') showError('A képmentő könyvtár nem töltött be.'); return; }
-    html2canvas(el, { backgroundColor: null, scale: 2, useCORS: true }).then(canvas => {
-        const link = document.createElement('a');
-        link.download = 'sor-visszatekinto.png';
-        link.href = canvas.toDataURL('image/png');
-        link.click();
-        if (typeof showSuccess === 'function') showSuccess('Kép elmentve! 📸');
-    }).catch(err => {
-        console.error(err);
-        if (typeof showError === 'function') showError('Nem sikerült a kép mentése.');
-    });
-};
-
-// === STORY MÓD (a régi 10-slide-os nézet overlay-ben) ===
-window.openRecapStory = function () {
-    const beers = window._lastRecapBeers;
-    if (!beers || !beers.length) { if (typeof showError === 'function') showError('Nincs adat a story módhoz.'); return; }
-    const old = document.getElementById('recapStoryOverlay');
-    if (old) old.remove();
-    const overlay = document.createElement('div');
-    overlay.id = 'recapStoryOverlay';
-    overlay.className = 'sfm-story-overlay';
-    const stage = document.createElement('div');
-    stage.className = 'sfm-story-stage';
-    overlay.appendChild(stage);
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'sfm-story-close';
-    close.innerHTML = '✕';
-    close.onclick = () => overlay.remove();
-    overlay.appendChild(close);
-    document.body.appendChild(overlay);
-    const data = calculateRecapStats(beers);
-    if (data) { data.periodName = window._lastRecapTitle || 'Visszatekintő'; renderStoryMode(data, stage); }
-};
-
-// Globális függvények (hogy a HTML gombok elérjék őket)
-window.startStory = function(slideIndex) {
-    if(storyInterval) clearInterval(storyInterval);
-    window.currentSlide = slideIndex;
-    showSlide(window.currentSlide);
-}
-
-window.nextSlide = function() {
-    if (window.currentSlide < window.totalSlides - 1) {
-        window.currentSlide++;
-        showSlide(window.currentSlide);
-    }
-}
-
-window.prevSlide = function() {
-    if (window.currentSlide > 0) {
-        window.currentSlide--;
-        showSlide(window.currentSlide);
-    }
-}
-
-function showSlide(index) {
-    document.querySelectorAll('.story-slide').forEach((el, i) => {
-        el.classList.toggle('active', i === index);
-    });
-
-    document.querySelectorAll('.story-progress-bar').forEach((el, i) => {
-        el.classList.remove('active', 'completed');
-        el.querySelector('.story-progress-fill').style.width = '0%';
-        
-        if (i < index) {
-            el.classList.add('completed');
-            el.querySelector('.story-progress-fill').style.width = '100%';
-        } else if (i === index) {
-            el.classList.add('active');
-            animateProgress(el.querySelector('.story-progress-fill'));
-        }
-    });
-}
-
-function animateProgress(fillElement) {
-    if(storyInterval) clearInterval(storyInterval);
-    let width = 0;
-    const isLast = window.currentSlide === window.totalSlides - 1;
-    
-    storyInterval = setInterval(() => {
-        width += 1;
-        fillElement.style.width = width + '%';
-        if (width >= 100) {
-            clearInterval(storyInterval);
-            if (!isLast) {
-                window.nextSlide();
-            }
-        }
-    }, 40); // 4mp / slide
-}
-
-window.downloadRecap = function() {
-    const element = document.getElementById('storyContainer');
-    if (!element) return;
-
-    // Elemek elrejtése a képről
-    const actions = element.querySelector('.story-actions');
-    const navL = element.querySelector('.story-nav-left');
-    const navR = element.querySelector('.story-nav-right');
-    
-    if(actions) actions.style.display = 'none';
-    if(navL) navL.style.display = 'none';
-    if(navR) navR.style.display = 'none';
-
-    // Ellenőrizzük, hogy a html2canvas be van-e töltve
-    if (typeof html2canvas === 'undefined') {
-        alert("Hiba: A html2canvas könyvtár nincs betöltve! Ellenőrizd az index.html fájlt.");
-        if(actions) actions.style.display = 'flex';
-        return;
-    }
-
-    html2canvas(element, { 
-        backgroundColor: '#10002b',
-        scale: 2
-    }).then(canvas => {
-        const link = document.createElement('a');
-        link.download = 'sor-recap-2025.png';
-        link.href = canvas.toDataURL();
-        link.click();
-        
-        // Visszaállítás
-        if(actions) actions.style.display = 'flex';
-        if(navL) navL.style.display = 'block';
-        if(navR) navR.style.display = 'block';
-        showSuccess("Sikeres letöltés! 📸");
-    }).catch(err => {
-        console.error(err);
-        showError("Nem sikerült a kép mentése.");
-        if(actions) actions.style.display = 'flex';
-    });
-}
-
-// --- SEGÉDFÜGGVÉNYEK ---
-// ... (a fájl többi része változatlan) ...
-    
-    // --- SEGÉDFÜGGVÉNYEK ---
-    function setLoading(button, isLoading) { button.classList.toggle('loading', isLoading); button.disabled = isLoading; }
-    function showError(message) { showNotification(message, 'error'); }
-    function showSuccess(message) { showNotification(message, 'success'); }
-    function showNotification(message, type) { const notification = document.createElement('div'); notification.className = `notification ${type}`; notification.textContent = message; Object.assign(notification.style, { position: 'fixed', top: '20px', right: '20px', padding: '15px 20px', borderRadius: '10px', color: 'white', fontWeight: '500', zIndex: '10000', transform: 'translateX(400px)', transition: 'transform 0.3s ease', backgroundColor: type === 'error' ? '#e74c3c' : (type === 'success' ? '#27ae60' : '#3498db') }); document.body.appendChild(notification); setTimeout(() => { notification.style.transform = 'translateX(0)'; }, 100); setTimeout(() => { notification.style.transform = 'translateX(400px)'; setTimeout(() => { if (notification.parentNode) { notification.parentNode.removeChild(notification); } }, 300); }, 4000); }
-    
-// === DINAMIKUS FEJLÉC SCROLL KEZELÉS (JAVÍTOTT) ===
-
-window.addEventListener('scroll', function() {
-    const headers = document.querySelectorAll('.admin-header'); 
-    if (headers.length === 0) return;
-    
-    const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
-    const scrollPercent = Math.min(scrollTop / 300, 1);
-    
-    headers.forEach(header => {
-        header.style.setProperty('--fill-percent', scrollPercent);
-        
-        if (scrollPercent >= 1) {
-            header.classList.add('filled');
-        } else {
-            header.classList.remove('filled');
-        }
-    });
-    
-    // ======================================================
-    // === SZEMÉLYRE SZABÁS (BEÁLLÍTÁSOK MENTÉSE) - JAVÍTOTT ===
-    // ======================================================
-
-    // Beállítás betöltése és szinkronizálása
-    function loadUserPreferences(userEmail) {
-        if (!userEmail) return;
-
-        const userToggle = document.getElementById('userCursorToggle');
-        const adminToggle = document.getElementById('adminCursorToggle');
-
-        // Egyedi kulcs a felhasználóhoz
-        const storageKey = `cursor_pref_${userEmail}`;
-        const savedPref = localStorage.getItem(storageKey);
-
-        // Alapértelmezés: BEKAPCSOLVA (ha nincs mentve semmi, vagy 'true')
-        // Ha 'null', akkor is true legyen (default state)
-        const isCursorActive = savedPref === null ? true : (savedPref === 'true');
-
-        console.log(`Beállítás betöltése (${userEmail}):`, isCursorActive ? "BE" : "KI");
-
-        // 1. Kapcsolók vizuális állapotának beállítása (SZINKRONIZÁLÁS)
-        if (userToggle) {
-            userToggle.checked = isCursorActive;
-        }
-        if (adminToggle) {
-            adminToggle.checked = isCursorActive;
-        }
-
-        // 2. A tényleges kurzor be/kikapcsolása
-        toggleCustomCursor(isCursorActive);
-    }
-
-    // Kurzor be/kikapcsoló segédfüggvény
-    function toggleCustomCursor(isActive) {
-        if (isActive) {
-            document.body.classList.add('custom-cursor-active');
-        } else {
-            document.body.classList.remove('custom-cursor-active');
-        }
-    }
-
-    // Beállítás mentése gombnyomáskor
-    function saveCursorPreference(isActive) {
-        let currentUserEmail = null;
-        
-        // Megnézzük ki van bejelentkezve
-        const userData = JSON.parse(localStorage.getItem('userData'));
-        
-        // Ha a user nézet látható és van user adat
-        if (document.getElementById('userView').style.display !== 'none' && userData) {
-            currentUserEmail = userData.email;
-        } 
-        // Ha az admin nézet látható
-        else if (document.getElementById('adminView').style.display !== 'none') {
-            currentUserEmail = 'admin_user'; 
-        }
-
-        if (currentUserEmail) {
-            const storageKey = `cursor_pref_${currentUserEmail}`;
-            localStorage.setItem(storageKey, isActive);
-            syncSettingsToCloud();
-            toggleCustomCursor(isActive);
-            syncSettingsToCloud();
-            
-            // Szinkronizáljuk a másik gombot is (hogy ne legyen eltérés ha nézetet váltasz)
-            const userToggle = document.getElementById('userCursorToggle');
-            const adminToggle = document.getElementById('adminCursorToggle');
-            if(userToggle) userToggle.checked = isActive;
-            if(adminToggle) adminToggle.checked = isActive;
-
-            showNotification(isActive ? "Sör kurzor bekapcsolva! 🍺" : "Sör kurzor kikapcsolva.", "success");
-        }
-    }
-
-    // Eseményfigyelők csatolása
-    // (Újra lekérjük az elemeket, hogy biztosan meglegyenek)
-    const uToggle = document.getElementById('userCursorToggle');
-    const aToggle = document.getElementById('adminCursorToggle');
-
-    if (uToggle) {
-        uToggle.addEventListener('change', (e) => {
-            saveCursorPreference(e.target.checked);
-        });
-    }
-
-    if (aToggle) {
-        aToggle.addEventListener('change', (e) => {
-            saveCursorPreference(e.target.checked);
-        });
-    }
-
-    // Admin nézet váltásakor betöltjük a beállítást
-    const originalSwitchToAdminView = switchToAdminView;
-    switchToAdminView = function() {
-        const guestSupportBtn = document.getElementById('guestSupportBtn');
-        if(guestSupportBtn) guestSupportBtn.style.display = 'none';
-
-        guestView.style.display = 'none';
-        userView.style.display = 'none';
-        adminView.style.display = 'block';
-        document.body.style.background = 'linear-gradient(135deg, #1f005c 0%, #10002b 50%, #000 100%)';
-        document.body.style.backgroundAttachment = 'fixed';
-        initializeMainTabs(adminView);
-        loadAdminData();
-        initializeLiveSearch();
-        setupStatistics();
-        setupAdminRecap();
-
-        // Beállítások betöltése Adminnak
-        loadUserPreferences('admin_user');
-    };
-    // === SPOTIFY STORY LOGIKA ===
-
-function generateStoryData(beers, period) {
-    // Alap statisztikák számolása
-    const stats = calculateRecapStats(beers);
-    
-    // Átlagos ivási időpont számítása (Biztonságos módon)
-    let avgHour = 18; // Alapértelmezett: este 6
-    try {
-        const hours = beers
-            .map(b => {
-                if(!b.date) return null;
-                const d = new Date(b.date.replace(' ', 'T'));
-                return isNaN(d.getTime()) ? null : d.getHours();
-            })
-            .filter(h => h !== null);
-            
-        if (hours.length > 0) {
-            avgHour = Math.floor(hours.reduce((a,b)=>a+b,0) / hours.length);
-        }
-    } catch (e) {
-        console.warn("Nem sikerült kiszámolni az időpontot", e);
-    }
-    
-    // Időszak nevek magyarul
-    const periodNames = { 
-        'weekly': 'A heted', 
-        'monthly': 'A hónapod', 
-        'quarterly': 'A negyedéved', 
-        'yearly': 'Az éved' 
-    };
-    
-    return {
-        periodName: periodNames[period] || 'Összesítőd',
-        count: stats.totalBeers,
-        avg: stats.averageScore,
-        topBeer: stats.bestBeer.name || 'Ismeretlen sör', // Fallback ha nincs név
-        topScore: stats.bestBeer.score || 0,
-        favType: stats.favoriteType || 'Nincs adat',
-        favPlace: stats.favoriteLocation || 'Nincs adat',
-        drinkingTime: `${avgHour}:00`
-    };
-}
-
-
-function showSlide(index) {
-    // Slide csere
-    document.querySelectorAll('.story-slide').forEach((el, i) => {
-        el.classList.toggle('active', i === index);
-    });
-
-    // Progress bar kezelés
-    document.querySelectorAll('.story-progress-bar').forEach((el, i) => {
-        el.classList.remove('active', 'completed');
-        el.querySelector('.story-progress-fill').style.width = '0%';
-        
-        if (i < index) {
-            el.classList.add('completed');
-            el.querySelector('.story-progress-fill').style.width = '100%';
-        } else if (i === index) {
-            el.classList.add('active');
-            animateProgress(el.querySelector('.story-progress-fill'));
-        }
-    });
-}
-
-function animateProgress(fillElement) {
-    if(storyInterval) clearInterval(storyInterval);
-    let width = 0;
-    
-    // Ha az utolsó slide, ne lapozzon automatikusan, csak teljen meg
-    const isLast = window.currentSlide === window.totalSlides - 1;
-    
-    storyInterval = setInterval(() => {
-        width += 1;
-        fillElement.style.width = width + '%';
-        
-        if (width >= 100) {
-            clearInterval(storyInterval);
-            if (!isLast) {
-                window.nextSlide();
-            }
-        }
-    }, 40); // 4 másodperc per slide
-}
-});
-// CSERÉLD LE EZT A RÉSZT A FÁJL VÉGÉN (window.downloadRecap után):
-
-window.toggleFullscreen = function() {
-    const elem = document.getElementById('storyContainer');
-    const cursor = document.getElementById('beerCursor'); // Kurzor megkeresése
-    const btn = document.querySelector('.story-fullscreen-btn');
-
-    if (!document.fullscreenElement && 
-        !document.webkitFullscreenElement) {
-        
-        // --- BELÉPÉS ---
-        if (elem.requestFullscreen) {
-            elem.requestFullscreen();
-        } else if (elem.webkitRequestFullscreen) {
-            elem.webkitRequestFullscreen();
-        } else if (elem.msRequestFullscreen) {
-            elem.msRequestFullscreen();
-        }
-
-        // TRÜKK: Átmozgatjuk a kurzort a fullscreen elembe, hogy látszódjon
-        // Különben a böngésző kitakarja, mert a body-ban van
-        if (cursor && elem) {
-            elem.appendChild(cursor);
-        }
-        
-        if(btn) btn.innerHTML = '✕'; 
-
-    } else {
-        // --- KILÉPÉS ---
-        if (document.exitFullscreen) {
-            document.exitFullscreen();
-        } else if (document.webkitExitFullscreen) {
-            document.webkitExitFullscreen();
-        }
-        if(btn) btn.innerHTML = '⛶';
-    }
-}
-
-// Eseményfigyelő, ami akkor is visszapakolja a kurzort, ha ESC-el lépsz ki
-function handleFullscreenChange() {
-    const btn = document.querySelector('.story-fullscreen-btn');
-    const cursor = document.getElementById('beerCursor');
-    const storyContainer = document.getElementById('storyContainer');
-    
-    const isFullscreen = document.fullscreenElement || document.webkitFullscreenElement;
-
-    if (!isFullscreen) {
-        // Kilépéskor visszatesszük a kurzort a body-ba (hogy mindenhol működjön)
-        if(btn) btn.innerHTML = '⛶';
-        if (cursor && document.body) {
-            document.body.appendChild(cursor);
-        }
-    } else {
-        // Belépéskor ellenőrizzük, hogy jó helyen van-e
-        if(btn) btn.innerHTML = '✕';
-        if (cursor && storyContainer && cursor.parentElement !== storyContainer) {
-            storyContainer.appendChild(cursor);
-        }
-    }
-}
-
-// Figyeljük a változást minden böngészőben
-document.addEventListener('fullscreenchange', handleFullscreenChange);
-document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-document.addEventListener('mozfullscreenchange', handleFullscreenChange);
-document.addEventListener('MSFullscreenChange', handleFullscreenChange);
-// === 2FA KEZELÉS ===
-
-// Kapcsoló eseménykezelő
-if (user2FAToggle) {
-    user2FAToggle.addEventListener('change', async (e) => {
-        const isChecked = e.target.checked;
-        
-        if (isChecked) {
-            // Bekapcsolás: Kérjünk titkos kulcsot és QR kódot
-            e.target.checked = false; // Még ne kapcsoljuk be vizuálisan, amíg nincs kész
-            await start2FASetup();
-        } else {
-            // Kikapcsolás - ÚJ MODAL MEGNYITÁSA
-            e.target.checked = true; // Egyelőre ne kapcsoljuk ki vizuálisan
-            openDisable2FAModal();
-        }
-    });
-}
-
-
-async function start2FASetup() {
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'MANAGE_2FA', subAction: 'GENERATE' })
-        });
-        const result = await response.json();
-        
-        if (result.qrCode) {
-            document.getElementById('qrCodeImage').src = result.qrCode;
-            document.getElementById('manualSecret').textContent = result.secret;
-            temp2FASecret = result.secret;
-            
-            // Modal megjelenítése
-            setup2FAModal.classList.add('active');
-        }
-    } catch (error) {
-        showError("Hiba a 2FA generálásakor.");
-    }
-}
-
-// "Aktiválás" gomb a modalban
-document.getElementById('confirm2FABtn').addEventListener('click', async () => {
-    const code = document.getElementById('setup2FACode').value;
-    if (code.length < 6) { showError("Add meg a 6 jegyű kódot!"); return; }
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'MANAGE_2FA', subAction: 'ENABLE', code: code, secret: temp2FASecret })
-        });
-        
-        if (response.ok) {
-            showSuccess("2FA sikeresen bekapcsolva!");
-            setup2FAModal.classList.remove('active');
-            user2FAToggle.checked = true;
-            
-            // Frissítjük a lokális adatot is
-            const userData = JSON.parse(localStorage.getItem('userData'));
-            userData.has2FA = true;
-            localStorage.setItem('userData', JSON.stringify(userData));
-            syncSettingsToCloud();
-        } else {
-            const res = await response.json();
-            showError(res.error || "Hibás kód!");
-        }
-    } catch (error) {
-        showError("Hiba az aktiváláskor.");
-    }
-});
-
-async function disable2FA() {
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'MANAGE_2FA', subAction: 'DISABLE' })
-        });
-        
-        if (response.ok) {
-            showSuccess("2FA kikapcsolva.");
-            user2FAToggle.checked = false;
-            // Lokális adat frissítése
-            const userData = JSON.parse(localStorage.getItem('userData'));
-            userData.has2FA = false;
-            localStorage.setItem('userData', JSON.stringify(userData));
-            syncSettingsToCloud();
-        }
-    } catch (error) {
-        showError("Nem sikerült kikapcsolni.");
-        user2FAToggle.checked = true;
-    }
-}
-
-// Modal bezárás (globális)
-window.close2FAModal = function() {
-    setup2FAModal.classList.remove('active');
-    document.getElementById('setup2FACode').value = '';
-}
-
-// 2FA Login Form kezelése
-document.getElementById('verify2FALoginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const code = document.getElementById('login2FACode').value;
-    const btn = e.target.querySelector('button');
-    
-    // Kis vizuális visszajelzés a gombon
-    const originalText = btn.innerText;
-    btn.innerText = "Ellenőrzés...";
-    btn.disabled = true;
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ 
-                action: 'VERIFY_2FA_LOGIN', 
-                email: tempLoginEmail, 
-                token: code 
-            })
-        });
-        const result = await response.json();
-
-        if (!response.ok) throw new Error(result.error || "Hibás kód!");
-
-        // Sikeres belépés
-        localStorage.setItem('userToken', result.token);
-        localStorage.setItem('userData', JSON.stringify(result.user));
-        syncSettingsToCloud();
-        
-        login2FAModal.classList.remove('active');
-        showSuccess(`Sikeres belépés!`);
-        switchToUserView();
-        
-    } catch (error) {
-        showError(error.message);
-        btn.innerText = originalText;
-        btn.disabled = false;
-        document.getElementById('login2FACode').value = '';
-    }
-});
-// === UI FRISSÍTÉSEK (Kurzor + 2FA) ===
-
-// Segédfüggvény a kapcsolók beállításához
-// === JAVÍTOTT UI FRISSÍTÉS (KURZOR + 2FA EGYBEN) ===
-
-function updateSettingsUI() {
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    
-    // --- 1. 2FA Kapcsoló ---
-    const toggle2FA = document.getElementById('user2FAToggle');
-    if (userData && toggle2FA) {
-        toggle2FA.checked = (userData.has2FA === true);
-    }
-
-    // --- 2. Google Fiók Állapot (ÚJ RÉSZ) ---
-    const googleBtnContainer = document.getElementById('googleLinkBtn');
-    if (userData && googleBtnContainer) {
-        if (userData.isGoogleLinked) {
-            // Ha össze van kötve, akkor státusz + leválasztás gomb
-            googleBtnContainer.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(46, 204, 113, 0.1); padding: 10px; border-radius: 8px; border: 1px solid rgba(46, 204, 113, 0.3);">
-                    <div style="display:flex; align-items:center; gap:10px;">
-                        <span style="font-size: 1.5rem;">✅</span>
-                        <span style="color: #2ecc71; font-weight: 600; font-size: 0.9rem;">Összekötve</span>
-                    </div>
-                    <button onclick="unlinkGoogleAccount()" style="background: rgba(231, 76, 60, 0.2); border: 1px solid rgba(231, 76, 60, 0.4); color: #e74c3c; padding: 5px 10px; border-radius: 5px; cursor: pointer; font-size: 0.8rem; transition: all 0.3s;">
-                        Leválasztás ❌
-                    </button>
-                </div>
-            `;
-        } else {
-            // Ha nincs összekötve, töröljük a tartalmát, és újrarendereljük a Google gombot
-            googleBtnContainer.innerHTML = '';
-            if (typeof google !== 'undefined') {
-                google.accounts.id.renderButton(
-                    googleBtnContainer,
-                    { theme: "filled_black", size: "medium", text: "continue_with", width: "250" }
-                );
-            }
-        }
-    }
-
-    // --- 3. Kurzor beállítása ---
-    let emailKey = null;
-    const userViewElem = document.getElementById('userView');
-    const adminViewElem = document.getElementById('adminView');
-
-    if (userData && userViewElem && userViewElem.style.display !== 'none') {
-        emailKey = userData.email;
-    } else if (adminViewElem && adminViewElem.style.display !== 'none') {
-        emailKey = 'admin_user';
-    }
-
-    if (emailKey) {
-        const storageKey = `cursor_pref_${emailKey}`;
-        const savedPref = localStorage.getItem(storageKey);
-        const isCursorActive = savedPref === null ? true : (savedPref === 'true');
-        
-        if (isCursorActive) {
-            document.body.classList.add('custom-cursor-active');
-        } else {
-            document.body.classList.remove('custom-cursor-active');
-        }
-
-        const uToggle = document.getElementById('userCursorToggle');
-        const aToggle = document.getElementById('adminCursorToggle');
-        if (uToggle) uToggle.checked = isCursorActive;
-        if (aToggle) aToggle.checked = isCursorActive;
-    }
-
-    // --- 4. Publikus profil kapcsoló (Toplista, OPT-IN) ---
-    const ppToggle = document.getElementById('publicProfileToggle');
-    if (userData && ppToggle) {
-        ppToggle.checked = localStorage.getItem(`public_profile_optin_${userData.email}`) === 'true';
-    }
-}
-    // Eseménykezelő az ötlet űrlaphoz
-const submitIdeaForm = document.getElementById('submitIdeaForm');
-if(submitIdeaForm) {
-    submitIdeaForm.addEventListener('submit', handleIdeaSubmit);
-}
-
-// Fülek váltásakor töltsük be az adatokat
-document.querySelectorAll('.main-tab-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-        const target = e.target.dataset.tabContent;
-        if(target === 'user-ideas-content') {
-            loadUserIdeas();
-        } else if(target === 'admin-ideas-content') {
-            loadAllIdeasForAdmin();
-        }
-    });
-});
-
-// Admin gomb globális elérése (hogy az onclick="markIdeaAsDone(..)" működjön)
-window.markIdeaAsDone = markIdeaAsDone;
-window.loadAllIdeasForAdmin = loadAllIdeasForAdmin;
-
-// A nézetváltó függvény, ami meghívja a fenti javított beállítót
-switchToUserView = function() {
-    const guestSupportBtn = document.getElementById('guestSupportBtn');
-    if(guestSupportBtn) guestSupportBtn.style.display = 'none';
-    // Nézetek kezelése
-    document.getElementById('guestView').style.display = 'none';
-    document.getElementById('adminView').style.display = 'none';
-    document.getElementById('userView').style.display = 'block';
-    
-    document.body.style.background = 'linear-gradient(135deg, #1f005c 0%, #10002b 50%, #000 100%)';
-    document.body.style.backgroundAttachment = 'fixed';
-    if (typeof loadThemeFromStorage === 'function') {
-        loadThemeFromStorage();
-    }
-    
-    // === ÚJ SOROK - BIZTONSÁGOS RESET ===
-    allRecommendationsData = []; // Ajánlások törlése az új user betöltése előtt
-    
-    // Töröljük az ajánlások konténert is, hogy ne látszódjanak régi adatok
-    const recList = document.getElementById('recommendationsList');
-    if (recList) {
-        recList.innerHTML = '<div class="recap-spinner"></div>';
-    }
-    
-    // Adatok betöltése (ha léteznek a függvények a scope-ban)
-    if (typeof initializeMainTabs === 'function') initializeMainTabs(document.getElementById('userView'));
-    if (typeof loadUserData === 'function') loadUserData();
-
-    setTimeout(() => {
-        if (document.getElementById('user-stats-content')) {
-            updateMyStatistics();
-        }
-    }, 1500);
-
-     // ⬇️ EZT A SORT ADD HOZZÁ! ⬇️
-    if (typeof loadUserDrinks === 'function') loadUserDrinks(); // Ez betölti az italokat
-    if (typeof loadRecommendations === 'function') {
-        setTimeout(() => {
-            loadRecommendations(); // Betöltjük az ajánlásokat is
-        }, 500); // Kis késleltetés, hogy ne akadjon minden egyszerre
-    }
-
-    // A LÉNYEG: Itt hívjuk meg a javított beállítót
-    updateSettingsUI();
-
-    // Új funkció bejelentő (Toplista) - kis késleltetéssel, hogy a nézet felépüljön
-    setTimeout(maybeShowLeaderboardAnnouncement, 1200);
-};
-    // === SÖR SZERKESZTÉS ===
-window.openEditBeerModal = function(index) {
-    const beer = currentUserBeers[index];
-    
-    document.getElementById('editBeerIndex').value = index;
-    document.getElementById('editBeerName').value = beer.beerName;
-    document.getElementById('editBeerType').value = beer.type || '';
-    document.getElementById('editBeerLocation').value = beer.location;
-    document.getElementById('editBeerPercentage').value = beer.beerPercentage || 0;
-    document.getElementById('editBeerLook').value = beer.look || 0;
-    document.getElementById('editBeerSmell').value = beer.smell || 0;
-    document.getElementById('editBeerTaste').value = beer.taste || 0;
-    document.getElementById('editBeerNotes').value = beer.notes || '';
-    
-    editBeerModal.classList.add('active');
-}
-
-window.closeEditBeerModal = function() {
-    editBeerModal.classList.remove('active');
-    editBeerForm.reset();
-}
-
-editBeerForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const index = parseInt(document.getElementById('editBeerIndex').value);
-    const submitBtn = editBeerForm.querySelector('.auth-btn');
-    
-    const updatedBeer = {
-        beerName: document.getElementById('editBeerName').value,
-        type: document.getElementById('editBeerType').value,
-        location: document.getElementById('editBeerLocation').value,
-        beerPercentage: document.getElementById('editBeerPercentage').value,
-        look: document.getElementById('editBeerLook').value,
-        smell: document.getElementById('editBeerSmell').value,
-        taste: document.getElementById('editBeerTaste').value,
-        notes: document.getElementById('editBeerNotes').value
-    };
-    
-    setLoading(submitBtn, true);
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'EDIT_USER_BEER', 
-                index: index,
-                ...updatedBeer
-            })
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Sör sikeresen módosítva!');
-        closeEditBeerModal();
-        loadUserData(); // Újratöltés
-    } catch (error) {
-        showError(error.message || "Nem sikerült módosítani.");
-    } finally {
-        setLoading(submitBtn, false);
-    }
-});
-
-// === ITAL SZERKESZTÉS ===
-window.openEditDrinkModal = function(index) {
-    const drink = currentUserDrinks[index];
-    
-    document.getElementById('editDrinkIndex').value = index;
-    document.getElementById('editDrinkName').value = drink.drinkName;
-    document.getElementById('editDrinkCategory').value = drink.category || '';
-    document.getElementById('editDrinkType').value = drink.type || '';
-    document.getElementById('editDrinkLocation').value = drink.location;
-    document.getElementById('editDrinkPercentage').value = drink.drinkPercentage || '';
-    document.getElementById('editDrinkLook').value = drink.look || 0;
-    document.getElementById('editDrinkSmell').value = drink.smell || 0;
-    document.getElementById('editDrinkTaste').value = drink.taste || 0;
-    document.getElementById('editDrinkNotes').value = drink.notes || '';
-    
-    editDrinkModal.classList.add('active');
-}
-
-window.closeEditDrinkModal = function() {
-    editDrinkModal.classList.remove('active');
-    editDrinkForm.reset();
-}
-
-editDrinkForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const index = parseInt(document.getElementById('editDrinkIndex').value);
-    const submitBtn = editDrinkForm.querySelector('.auth-btn');
-    
-    const updatedDrink = {
-        drinkName: document.getElementById('editDrinkName').value,
-        category: document.getElementById('editDrinkCategory').value,
-        type: document.getElementById('editDrinkType').value,
-        location: document.getElementById('editDrinkLocation').value,
-        drinkPercentage: document.getElementById('editDrinkPercentage').value || 0,
-        look: document.getElementById('editDrinkLook').value,
-        smell: document.getElementById('editDrinkSmell').value,
-        taste: document.getElementById('editDrinkTaste').value,
-        notes: document.getElementById('editDrinkNotes').value
-    };
-    
-    setLoading(submitBtn, true);
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'EDIT_USER_DRINK', 
-                index: index,
-                ...updatedDrink
-            })
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Ital sikeresen módosítva!');
-        closeEditDrinkModal();
-        loadUserDrinks(); // Újratöltés
-    } catch (error) {
-        showError(error.message || "Nem sikerült módosítani.");
-    } finally {
-        setLoading(submitBtn, false);
-    }
-});
-
-    // === ADATVÉDELMI FRISSÍTÉS KEZELÉSE ===
-
-// 1. Ellenőrzés: Látta-e már a user?
-function checkPolicyUpdate() {
-    // Egyedi kulcs, pl. dátummal, hogy ha később megint frissítesz, csak átírod a dátumot
-    const POLICY_VERSION = 'policy_accepted_2025_google_login';
-    
-    // Ha még NINCS elmentve a böngészőben, hogy elfogadta
-    if (!localStorage.getItem(POLICY_VERSION)) {
-        const modal = document.getElementById('policyUpdateModal');
-        if (modal) {
-            modal.classList.add('active');
-            // Letiltjuk a görgetést, hogy ne tudja megkerülni
-            document.body.style.overflow = 'hidden'; 
-        }
-    }
-}
-
-// 2. Elfogadás gomb funkciója
-window.acceptPolicyUpdate = function() {
-    const POLICY_VERSION = 'policy_accepted_2025_google_login';
-    
-    // Elmentjük a böngészőbe, hogy elfogadta
-    localStorage.setItem(POLICY_VERSION, 'true');
-    syncSettingsToCloud();
-    
-    // Bezárjuk az ablakot
-    const modal = document.getElementById('policyUpdateModal');
-    if (modal) {
-        modal.classList.remove('active');
-        document.body.style.overflow = 'auto';
-    }
-    
-    showSuccess("Köszönjük! Tesztelést! 🍺");
-}
-    
-    // === BUBOREK EFFEKT FÜGGVÉNY (Ezt másold be a js.js fájlba) ===
-function createBeerBubbles(x, y) {
-    const bubbleCount = 8; // Buborékok száma kattintásonként
-    
-    for (let i = 0; i < bubbleCount; i++) {
-        const bubble = document.createElement('div');
-        bubble.classList.add('beer-bubble');
-        
-        // Kezdő pozíció (az egér helye)
-        bubble.style.left = `${x}px`;
-        bubble.style.top = `${y}px`;
-        
-        // Véletlenszerű irány és távolság (CSS változókhoz)
-        // tx: vízszintes elmozdulás (-50px és +50px között)
-        // ty: függőleges elmozdulás (felfelé, -50px és -150px között)
-        const tx = (Math.random() - 0.5) * 100; 
-        const ty = -(50 + Math.random() * 100); 
-        
-        bubble.style.setProperty('--tx', `${tx}px`);
-        bubble.style.setProperty('--ty', `${ty}px`);
-        
-        // Véletlenszerű méret
-        const size = 5 + Math.random() * 10; 
-        bubble.style.width = `${size}px`;
-        bubble.style.height = `${size}px`;
-        
-        // Véletlenszerű sör-színek (sárgás-fehéres)
-        const colors = ['rgba(255, 255, 255, 0.8)', 'rgba(255, 198, 0, 0.6)', 'rgba(255, 255, 255, 0.5)'];
-        bubble.style.backgroundColor = colors[Math.floor(Math.random() * colors.length)];
-
-        document.body.appendChild(bubble);
-
-        // Törlés az animáció után (0.6s a CSS-ben)
-        setTimeout(() => {
-            bubble.remove();
-        }, 600);
-    }
-}
-    // === ÚJ UI JAVÍTÁSOK (Scroll & Szinkronizálás) ===
-
-// 1. Scroll Animáció ("Reveal on Scroll")
-const observerOptions = {
-    threshold: 0.1 // Akkor aktiválódik, ha az elem 10%-a látszik
-};
-
-const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-        if (entry.isIntersecting) {
-            entry.target.classList.add('visible');
-        }
-    });
-}, observerOptions);
-
-// Minden kártyát és szekciót figyelünk
-function initScrollAnimation() {
-    const elements = document.querySelectorAll('.card, .stat-card, .kpi-card, .chart-container');
-    elements.forEach(el => {
-        el.classList.add('reveal-on-scroll'); // Alapból adjuk hozzá az osztályt
-        observer.observe(el);
-    });
-}
-
-// 2. Sidebar és Bottom Nav szinkronizálása
-// Ha a sidebaron kattintasz, a mobil menü is váltson, és fordítva.
-document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.nav-item, .nav-item-mobile');
-    if (!btn) return;
-
-    const targetId = btn.dataset.tabContent;
-    if(!targetId) return;
-
-    // Minden navigációs elemet frissítünk (Sidebar ÉS Mobil is)
-    const allNavs = document.querySelectorAll(`[data-tab-content="${targetId}"]`);
-    
-    // Aktív osztályok törlése mindenhonnan
-    document.querySelectorAll('.nav-item, .nav-item-mobile').forEach(b => b.classList.remove('active'));
-    
-    // Új aktív hozzáadása
-    allNavs.forEach(nav => nav.classList.add('active'));
-});
-
-// A 'userLogoutBtnSidebar' gomb bekötése a régi kijelentkezéshez
-const sidebarLogout = document.getElementById('userLogoutBtnSidebar');
-if(sidebarLogout) {
-    sidebarLogout.addEventListener('click', switchToGuestView);
-}
-
-// Inicializálás nézetváltáskor
-const originalSwitchToUserViewUpdate = switchToUserView;
-switchToUserView = function() {
-    originalSwitchToUserViewUpdate(); // Eredeti logika futtatása
-    initViewModeSelector();
-    initListLimitSelector();
-    
-    // Név frissítése a sidebarban is
-    const user = JSON.parse(localStorage.getItem('userData'));
-    if(user && document.getElementById('userWelcomeMessageSidebar')) {
-        document.getElementById('userWelcomeMessageSidebar').textContent = `Szia, ${user.name}!`;
-    }
-    
-    // Animációk indítása kis késleltetéssel (hogy a DOM felépüljön)
-    setTimeout(initScrollAnimation, 100);
-};
-    const fabMainBtn = document.getElementById('fabMainBtn');
-const fabContainer = document.getElementById('fabContainer');
-
-if (fabMainBtn) {
-    fabMainBtn.addEventListener('click', () => {
-        fabContainer.classList.toggle('active');
-    });
-
-    // Ha máshova kattintunk, záródjon be
+    $('fabMainBtn').addEventListener('click', () => toggleFabMenu(!fabContainer.classList.contains('active')));
     document.addEventListener('click', (e) => {
-        if (!fabContainer.contains(e.target)) {
-            fabContainer.classList.remove('active');
-        }
+        if (!fabContainer.contains(e.target)) closeFabMenu();
     });
-}
 
-// === ÚJ MODAL FUNKCIÓK (SÖR/ITAL HOZZÁADÁS) ===
-window.openAddModal = function(type) {
-    fabContainer.classList.remove('active'); // FAB bezárása
-    
-    if (type === 'beer') {
-        document.getElementById('addBeerModal').classList.add('active');
-    } else if (type === 'drink') {
-        document.getElementById('addDrinkModal').classList.add('active');
-    }
-    document.body.style.overflow = 'hidden'; // Görgetés tiltása
-}
+    window.openSupportModal = function () {
+        const userData = getUserData();
+        $('supportName').value = userData?.name || '';
+        $('supportEmail').value = userData?.email || '';
+        $('supportEmailGroup').hidden = Boolean(userData); // belépve már ismerjük a címet
+        closeFabMenu();
+        openModal('supportModal');
+    };
+    window.closeSupportModal = function () {
+        closeModal('supportModal');
+        $('supportForm').reset();
+    };
+    $('guestSupportBtn').addEventListener('click', openSupportModal);
 
-window.closeAddModal = function(type) {
-    if (type === 'beer') {
-        document.getElementById('addBeerModal').classList.remove('active');
-    } else if (type === 'drink') {
-        document.getElementById('addDrinkModal').classList.remove('active');
-    }
-    document.body.style.overflow = 'auto';
-}
-    // === SEGÍTSÉG / HIBABEJELENTÉS FUNKCIÓK ===
-
-// Modal megnyitása
-window.openSupportModal = function() {
-    const modal = document.getElementById('supportModal');
-    const emailGroup = document.getElementById('supportEmailGroup');
-    const nameInput = document.getElementById('supportName');
-    const emailInput = document.getElementById('supportEmail');
-    
-    // Ellenőrizzük, be van-e jelentkezve a user
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    
-    if (userData) {
-        // Bejelentkezett user: töltjük ki az adatokat
-        nameInput.value = userData.name;
-        emailInput.value = userData.email;
-        // Email mező elrejtése (read-only)
-        emailGroup.style.display = 'none';
-    } else {
-        // Vendég: kell az email mező
-        emailGroup.style.display = 'block';
-        nameInput.value = '';
-        emailInput.value = '';
-    }
-    
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-    
-    // FAB bezárása ha nyitva volt
-    const fabContainer = document.getElementById('fabContainer');
-    if(fabContainer) fabContainer.classList.remove('active');
-}
-
-// Modal bezárása
-window.closeSupportModal = function() {
-    const modal = document.getElementById('supportModal');
-    modal.classList.remove('active');
-    document.body.style.overflow = 'auto';
-    document.getElementById('supportForm').reset();
-}
-
-// Form beküldése
-document.getElementById('supportForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    
-    const name = document.getElementById('supportName').value;
-    const subject = document.getElementById('supportSubject').value;
-    const message = document.getElementById('supportMessage').value;
-    const btn = e.target.querySelector('.auth-btn');
-    const btnTextSpan = btn.querySelector('.btn-text');
-    const originalText = btnTextSpan ? btnTextSpan.innerText : "Beküldés";
-    
-    if(btnTextSpan) {
-        btnTextSpan.innerText = "Küldés folyamatban";
-        btnTextSpan.classList.add('loading-dots');
-    }
-    
-    // Email cím lekérése
-    let email;
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    if (userData) {
-        email = userData.email;
-    } else {
-        email = document.getElementById('supportEmail').value;
-    }
-    
-    setLoading(btn, true);
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json'
-                // NEM kell token, mert vendégek is elérhetik
-            },
-            body: JSON.stringify({ 
-                action: 'SUBMIT_SUPPORT_TICKET', 
-                name, 
-                email, 
-                subject, 
-                message 
-            })
-        });
-        
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "Hiba történt.");
-        
-        showSuccess("Üzeneted elküldve! Hamarosan válaszolunk. 📧");
-        closeSupportModal();
-        
-    } catch (error) {
-        showError(error.message || "Nem sikerült elküldeni az üzenetet.");
-    } finally {
-        setLoading(btn, false);
-        if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-        }
-    }
-});
-
-// Vendég gomb eseménykezelő
-const guestSupportBtn = document.getElementById('guestSupportBtn');
-if(guestSupportBtn) {
-    guestSupportBtn.addEventListener('click', openSupportModal);
-}
-    // [js.js - ACHIEVEMENT RENDSZER]
-
-// --- KONFIGURÁCIÓ: 50 ACHIEVEMENT ---
-const ACHIEVEMENTS = [
-    // --- MENNYISÉG ---
-    { 
-        id: 'cnt_1', icon: '🍺', title: 'Első korty', desc: 'Értékelj 1 sört', 
-        check: (b, d) => b.length >= 1,
-        getProgress: (b, d) => ({ current: b.length, target: 1 }) 
-    },
-    { 
-        id: 'cnt_5', icon: '🖐️', title: 'Bemelegítés', desc: 'Értékelj 5 sört', 
-        check: (b, d) => b.length >= 5,
-        getProgress: (b, d) => ({ current: b.length, target: 5 })
-    },
-    { 
-        id: 'cnt_10', icon: '🔟', title: 'Amatőr', desc: 'Értékelj 10 sört', 
-        check: (b, d) => b.length >= 10,
-        getProgress: (b, d) => ({ current: b.length, target: 10 })
-    },
-    { 
-        id: 'cnt_25', icon: '🥉', title: 'Rendszeres', desc: 'Értékelj 25 sört', 
-        check: (b, d) => b.length >= 25,
-        getProgress: (b, d) => ({ current: b.length, target: 25 })
-    },
-    { 
-        id: 'cnt_50', icon: '🥈', title: 'Profi', desc: 'Értékelj 50 sört', 
-        check: (b, d) => b.length >= 50,
-        getProgress: (b, d) => ({ current: b.length, target: 50 })
-    },
-    { 
-        id: 'cnt_100', icon: '🥇', title: 'Sörmester', desc: 'Értékelj 100 sört', 
-        check: (b, d) => b.length >= 100,
-        getProgress: (b, d) => ({ current: b.length, target: 100 })
-    },
-    { 
-        id: 'drk_1', icon: '🍹', title: 'Kóstoló', desc: 'Értékelj 1 italt', 
-        check: (b, d) => d.length >= 1,
-        getProgress: (b, d) => ({ current: d.length, target: 1 })
-    },
-    { 
-        id: 'drk_10', icon: '🍸', title: 'Mixer', desc: 'Értékelj 10 italt', 
-        check: (b, d) => d.length >= 10,
-        getProgress: (b, d) => ({ current: d.length, target: 10 })
-    },
-    { 
-        id: 'drk_50', icon: '🥂', title: 'Sommelier', desc: 'Értékelj 50 italt', 
-        check: (b, d) => d.length >= 50,
-        getProgress: (b, d) => ({ current: d.length, target: 50 })
-    },
-    { 
-        id: 'total_10', icon: '🚀', title: 'Kezdő I.', desc: 'Összesen 10 értékelés (Sör+Ital)', 
-        check: (b, d) => (b.length + d.length) >= 10,
-        getProgress: (b, d) => ({ current: b.length + d.length, target: 10 })
-    },
-    { 
-        id: 'total_50', icon: '🔥', title: 'Haladó II.', desc: 'Összesen 50 értékelés', 
-        check: (b, d) => (b.length + d.length) >= 50,
-        getProgress: (b, d) => ({ current: b.length + d.length, target: 50 })
-    },
-    { 
-        id: 'total_200', icon: '👑', title: 'Legenda', desc: 'Összesen 200 értékelés', 
-        check: (b, d) => (b.length + d.length) >= 200,
-        getProgress: (b, d) => ({ current: b.length + d.length, target: 200 })
-    },
-
-    // --- PONTSZÁMOK ---
-    { 
-        id: 'score_max', icon: '😍', title: 'Mennyei', desc: 'Adj 10/10 pontot valamire', 
-        check: (b, d) => [...b, ...d].some(x => parseFloat(x.avg) >= 10),
-        getProgress: (b, d) => ({ current: [...b, ...d].filter(x => parseFloat(x.avg) >= 10).length, target: 1 })
-    },
-    { 
-        id: 'score_min', icon: '🤢', title: 'Moslék', desc: 'Adj 2 pont alatt valamire', 
-        check: (b, d) => [...b, ...d].some(x => parseFloat(x.avg) > 0 && parseFloat(x.avg) < 2),
-        getProgress: (b, d) => ({ current: [...b, ...d].filter(x => parseFloat(x.avg) > 0 && parseFloat(x.avg) < 2).length, target: 1 })
-    },
-    // (A "check" függvények maradnak, de ahol nehéz progress-t számolni, ott manuálisan 0/1-et adunk vissza)
-    { id: 'score_perf_look', icon: '👀', title: 'Szépkilátás', desc: '10-es Külalak', check: (b, d) => [...b, ...d].some(x => parseFloat(x.look) === 10), getProgress: (b, d) => ({ current: [...b, ...d].some(x => parseFloat(x.look) === 10) ? 1 : 0, target: 1 }) },
-    { id: 'score_perf_smell', icon: '👃', title: 'Illatfelhő', desc: '10-es Illat', check: (b, d) => [...b, ...d].some(x => parseFloat(x.smell) === 10), getProgress: (b, d) => ({ current: [...b, ...d].some(x => parseFloat(x.smell) === 10) ? 1 : 0, target: 1 }) },
-    { id: 'score_perf_taste', icon: '👅', title: 'Ízorgia', desc: '10-es Íz', check: (b, d) => [...b, ...d].some(x => parseFloat(x.taste) === 10), getProgress: (b, d) => ({ current: [...b, ...d].some(x => parseFloat(x.taste) === 10) ? 1 : 0, target: 1 }) },
-    
-    // Átlagoknál az aktuális átlagot mutatjuk
-    { 
-        id: 'avg_high', icon: '📈', title: 'Szigorú', desc: 'Az átlagod 8 felett van (min 5 teszt)', 
-        check: (b, d) => (b.length+d.length) > 5 && calculateTotalAvg(b,d) > 8,
-        getProgress: (b, d) => ({ current: calculateTotalAvg(b,d).toFixed(1), target: 8, suffix: 'pont' })
-    },
-    { 
-        id: 'avg_low', icon: '📉', title: 'Kritikus', desc: 'Az átlagod 4 alatt van (min 5 teszt)', 
-        check: (b, d) => (b.length+d.length) > 5 && calculateTotalAvg(b,d) < 4,
-        getProgress: (b, d) => ({ current: calculateTotalAvg(b,d).toFixed(1), target: 4, suffix: 'pont', inverse: true }) // inverse: minél kisebb, annál jobb
-    },
-    { id: 'precision', icon: '🎯', title: 'Tizedes', desc: 'Adj nem egész pontszámot (pl. 7.5)', check: (b, d) => [...b, ...d].some(x => x.avg % 1 !== 0), getProgress: (b, d) => ({ current: [...b, ...d].some(x => x.avg % 1 !== 0) ? 1 : 0, target: 1 }) },
-
-    // --- TÍPUSOK ---
-    { 
-        id: 'type_ipa', icon: '🌲', title: 'Komlófej', desc: '3 db IPA típusú sör', 
-        check: (b) => b.filter(x => x.type.toLowerCase().includes('ipa')).length >= 3,
-        getProgress: (b) => ({ current: b.filter(x => x.type.toLowerCase().includes('ipa')).length, target: 3 })
-    },
-    { 
-        id: 'type_lager', icon: '🍞', title: 'Klasszikus', desc: '5 db Lager/Pilsner', 
-        check: (b) => b.filter(x => /lager|pils/i.test(x.type)).length >= 5,
-        getProgress: (b) => ({ current: b.filter(x => /lager|pils/i.test(x.type)).length, target: 5 })
-    },
-    { 
-        id: 'type_stout', icon: '☕', title: 'Feketeöves', desc: '3 db Stout/Porter', 
-        check: (b) => b.filter(x => /stout|porter|barna/i.test(x.type)).length >= 3,
-        getProgress: (b) => ({ current: b.filter(x => /stout|porter|barna/i.test(x.type)).length, target: 3 })
-    },
-    { 
-        id: 'type_fruit', icon: '🍒', title: 'Gyümölcsös', desc: '3 db Gyümölcsös sör', 
-        check: (b) => b.filter(x => /gyüm|meggy|málna/i.test(x.type)).length >= 3,
-        getProgress: (b) => ({ current: b.filter(x => /gyüm|meggy|málna/i.test(x.type)).length, target: 3 })
-    },
-    { 
-        id: 'type_biza', icon: 'wheat', title: 'Búzamező', desc: '3 db Búzasör', 
-        check: (b) => b.filter(x => /búza|wheat|weiss/i.test(x.type)).length >= 3,
-        getProgress: (b) => ({ current: b.filter(x => /búza|wheat|weiss/i.test(x.type)).length, target: 3 })
-    },
-    { 
-        id: 'cat_wine', icon: '🍷', title: 'Borász', desc: '3 db Bor', 
-        check: (b, d) => d.filter(x => x.category === 'Bor').length >= 3,
-        getProgress: (b, d) => ({ current: d.filter(x => x.category === 'Bor').length, target: 3 })
-    },
-    { 
-        id: 'cat_spirit', icon: '🥃', title: 'Rövid', desc: '5 db Tömény (Pálinka, Whisky...)', 
-        check: (b, d) => d.filter(x => ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'].includes(x.category)).length >= 5,
-        getProgress: (b, d) => ({ current: d.filter(x => ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'].includes(x.category)).length, target: 5 })
-    },
-    { 
-        id: 'type_cocktail', icon: '🍹', title: 'Koktélkirály', desc: '3 db Koktél', 
-        check: (b, d) => d.filter(x => x.category === 'Koktél').length >= 3,
-        getProgress: (b, d) => ({ current: d.filter(x => x.category === 'Koktél').length, target: 3 })
-    },
-    { 
-        id: 'type_champagne', icon: '🥂', title: 'Pezsgő pillanat', desc: '3 db Pezsgő', 
-        check: (b, d) => d.filter(x => x.category === 'Pezsgő').length >= 3,
-        getProgress: (b, d) => ({ current: d.filter(x => x.category === 'Pezsgő').length, target: 3 })
-    },
-    { 
-        id: 'type_alcohol_free', icon: '🧃', title: 'Józan Élet', desc: '3 db Alkoholmentes tétel', 
-        check: (b, d) => [...b, ...d].filter(x => x.type === 'Nem alkoholos').length >= 3,
-        getProgress: (b, d) => ({ current: [...b, ...d].filter(x => x.type === 'Nem alkoholos').length, target: 3 })
-    }
-];
-
-// --- RANGOK (SZINTEK) ---
-const LEVELS = [
-    { name: 'Kezdő', min: 0, color: '#bdc3c7' },
-    { name: 'Lelkes', min: 5, color: '#1abc9c' },
-    { name: 'Haladó', min: 10, color: '#3498db' },
-    { name: 'Ínyenc', min: 20, color: '#9b59b6' },
-    { name: 'Szakértő', min: 35, color: '#e67e22' },
-    { name: 'Mester', min: 50, color: '#e74c3c' },
-    { name: 'Legenda', min: 75, color: '#f1c40f' }
-];
-
-// --- SEGÉDFÜGGVÉNYEK AZ ACHIEVEMENTEKHEZ ---
-
-// Átlag számolása a feltételekhez (sör + ital)
-function calculateTotalAvg(beers, drinks) {
-    const all = [...beers, ...drinks];
-    if (all.length === 0) return 0;
-    const sum = all.reduce((acc, item) => acc + (parseFloat(item.avg.toString().replace(',', '.')) || 0), 0);
-    return sum / all.length;
-}
-
-// --- FŐ LOGIKA: EREDMÉNYEK ELLENŐRZÉSE ---
-async function checkAchievements() {
-    // 1. Jelenlegi adatok összegyűjtése
-    const allBeers = currentUserBeers || [];
-    const allDrinks = currentUserDrinks || [];
-    
-    // 2. Felhasználó profiljának és korábbi eredményeinek betöltése
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    if (!userData) return;
-
-    // Ha még nincs achievements objektum, létrehozzuk
-    if (!userData.achievements) {
-        userData.achievements = { unlocked: [] };
-    }
-    
-    const unlockedIds = userData.achievements.unlocked.map(a => a.id);
-    let newUnlock = false;
-
-    // 3. Végigmegyünk az összes definíción és ellenőrizzük a feltételt
-    ACHIEVEMENTS.forEach(achi => {
-        // Ha már megvan, nem érdekes
-        if (unlockedIds.includes(achi.id)) return;
-
-        // Ellenőrzés futtatása
-        if (achi.check(allBeers, allDrinks)) {
-            // SIKER! Új achievement
-            const unlockData = {
-                id: achi.id,
-                date: new Date().toLocaleDateString('hu-HU')
-            };
-            
-            userData.achievements.unlocked.push(unlockData);
-            unlockedIds.push(achi.id);
-            newUnlock = true;
-
-            // Értesítés megjelenítése
-            showAchievementToast(achi);
+    $('supportForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Küldés folyamatban');
+        try {
+            // Token nélkül megy, mert vendégek is írhatnak
+            await api(
+                'SUBMIT_SUPPORT_TICKET',
+                {
+                    name: $('supportName').value,
+                    email: getUserData()?.email || $('supportEmail').value,
+                    subject: $('supportSubject').value,
+                    message: $('supportMessage').value
+                },
+                { auth: false }
+            );
+            showSuccess('Üzeneted elküldve! Hamarosan válaszolunk.');
+            closeSupportModal();
+        } catch (error) {
+            showError(error.message || 'Nem sikerült elküldeni az üzenetet.');
+        } finally {
+            restore();
         }
     });
 
-    // 4. Ha volt új feloldás, mentünk a szerverre és frissítjük a UI-t
-    if (newUnlock) {
-        localStorage.setItem('userData', JSON.stringify(userData));
-        syncSettingsToCloud();
-        renderAchievements();
-        await saveAchievementsToCloud(userData.achievements, userData.badge);
+    // --- ÁSZF / Adatvédelem megjelenítő ---
+    window.openDocumentModal = function (url, title) {
+        const frame = $('documentFrame');
+        const loader = $('docLoader');
+        $('documentTitle').textContent = title;
+        loader.style.display = 'block';
+        frame.onload = () => (loader.style.display = 'none');
+        frame.src = url;
+        openModal('documentModal');
+    };
+    window.closeDocumentModal = function () {
+        closeModal('documentModal');
+        setTimeout(() => ($('documentFrame').src = 'about:blank'), 300); // ne villanjon bezárás közben
+    };
+
+    // ============================================================
+    // TOPLISTA ÉS PUBLIKUS PROFILOK
+    // ============================================================
+
+    const PODIUM_LOOKS = ['Lager', 'IPA', 'Ale']; // a dobogós korsók színe
+    const MIN_RATINGS_FOR_AVG = 3; // ennél kevesebb értékeléssel átlag szerint hátra kerül
+
+    // value: a rangsor alapja (a sávok hosszát is ez adja), unit: a szám melletti felirat
+    const LEADERBOARD_SORTS = {
+        total: {
+            compare: (a, b) => b.totalCount - a.totalCount || b.avgScore - a.avgScore,
+            value: (user) => user.totalCount,
+            unit: () => 'értékelés'
+        },
+        avg: {
+            compare: (a, b) =>
+                (b.totalCount >= MIN_RATINGS_FOR_AVG) - (a.totalCount >= MIN_RATINGS_FOR_AVG) ||
+                b.avgScore - a.avgScore ||
+                b.totalCount - a.totalCount,
+            value: (user) => Number(Number(user.avgScore).toFixed(2)),
+            unit: (user) => `${user.totalCount} értékelésből`
+        },
+        streak: {
+            compare: (a, b) =>
+                b.longestStreak - a.longestStreak || b.currentStreak - a.currentStreak || b.totalCount - a.totalCount,
+            value: (user) => user.longestStreak,
+            unit: () => 'hetes széria'
+        },
+        achievements: {
+            compare: (a, b) => b.achievementCount - a.achievementCount || b.totalCount - a.totalCount,
+            value: (user) => user.achievementCount,
+            unit: () => 'kupak'
+        }
+    };
+
+    let leaderboardData = [];
+
+    const publicProfileKey = (email) => `public_profile_optin_${email}`;
+    const nameInitial = (name) => (name || '?').charAt(0).toUpperCase();
+
+    // Alapértelmezés szerint mindenki rejtett (opt-in)
+    function isMyProfilePublic() {
+        const userData = getUserData();
+        return Boolean(userData) && localStorage.getItem(publicProfileKey(userData.email)) === 'true';
     }
-}
 
-// --- MENTÉS A SZERVERRE ---
-async function saveAchievementsToCloud(achievements, badge) {
-    try {
-        await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ 
-                action: 'UPDATE_ACHIEVEMENTS', 
-                achievements: achievements,
-                badge: badge || ''
-            })
-        });
-        console.log("Achievementek szinkronizálva.");
-    } catch (e) {
-        console.error("Hiba az achievement mentésekor:", e);
-    }
-}
-window.saveAchievementsToCloud = saveAchievementsToCloud;
-
-// --- UI MEGJELENÍTÉS (JAVÍTOTT PROGRESS BAR) ---
-function renderAchievements() {
-    console.log(">>> renderAchievements FUTÁSA INDUL...");
-
-    const grid = document.getElementById('achievementsGrid');
-    if (!grid) {
-        console.warn(">>> HIBA: Nem találom az 'achievementsGrid' elemet. (Talán nem a User nézetben vagy?)");
-        return; 
+    // Megvárható, hogy a szinkron után már a szerver is az új állapotot lássa
+    async function setPublicProfileOptIn(enabled, silent = false) {
+        const userData = getUserData();
+        if (!userData) return;
+        localStorage.setItem(publicProfileKey(userData.email), enabled);
+        $('publicProfileToggle').checked = enabled;
+        if (!silent) {
+            showSuccess(
+                enabled
+                    ? 'Nyilvános profil bekapcsolva! Mostantól szerepelsz a toplistán.'
+                    : 'Nyilvános profil kikapcsolva. Lekerültél a toplistáról.'
+            );
+        }
+        renderLeaderboard();
+        await syncSettingsToCloud();
     }
 
-    // --- 1. ADATOK BETÖLTÉSE ---
-    let userData = null;
-    try {
-        userData = JSON.parse(localStorage.getItem('userData'));
-    } catch (e) {
-        console.error(">>> HIBA: A localStorage 'userData' sérült vagy nem olvasható.");
+    async function loadLeaderboard() {
+        $('leaderboardPodium').innerHTML = '';
+        $('leaderboardList').innerHTML = '<div class="recap-spinner"></div>';
+        try {
+            const result = await api('GET_LEADERBOARD');
+            leaderboardData = result.leaderboard || [];
+            renderLeaderboard();
+        } catch (error) {
+            console.error('Toplista betöltési hiba:', error);
+            const message = error.message || 'Nem sikerült betölteni a toplistát.';
+            $('leaderboardList').innerHTML = `<p class="empty">${escapeHtml(message)}</p>`;
+        }
     }
-    
-    // Ha nincs adat, csinálunk egy üreset, hogy ne fagyjon le
-    if (!userData) userData = { achievements: { unlocked: [] } };
-    if (!userData.achievements) userData.achievements = { unlocked: [] };
 
-    const unlockedIds = (userData.achievements.unlocked || []).map(a => a.id);
-    const unlockedCount = unlockedIds.length;
-    
-    console.log(`>>> Jelenlegi eredmények száma: ${unlockedCount}`);
+    function renderLeaderboard() {
+        const { compare, value, unit } =
+            LEADERBOARD_SORTS[$('leaderboardSortSelector').value] || LEADERBOARD_SORTS.total;
+        const sorted = [...leaderboardData].sort(compare);
+        const highest = Math.max(1, ...sorted.map(value));
+        const displayName = (user) => escapeHtml(user.name) + (user.isMe ? ' (Te)' : '');
+        const cardAttributes = (user) =>
+            `type="button" onclick="openPublicProfile(${toJsArg(user.publicId)})" title="Profil megtekintése"`;
 
-    // --- 2. SZINTEK DEFINIÁLÁSA (Hogy biztosan elérhető legyen) ---
-    // Ezt bemásoltam ide, hogy elkerüljük a "LEVELS is not defined" hibát
-    const LOCAL_LEVELS = [
-        { name: 'Kezdő', min: 0, color: '#bdc3c7' },
-        { name: 'Lelkes', min: 5, color: '#1abc9c' },
-        { name: 'Haladó', min: 10, color: '#3498db' },
-        { name: 'Ínyenc', min: 20, color: '#9b59b6' },
-        { name: 'Szakértő', min: 35, color: '#e67e22' },
-        { name: 'Mester', min: 50, color: '#e74c3c' },
-        { name: 'Legenda', min: 75, color: '#f1c40f' }
+        $('leaderboardPrivacyNote').style.display = isMyProfilePublic() ? 'none' : 'flex';
+
+        $('leaderboardPodium').innerHTML = sorted
+            .slice(0, 3)
+            .map(
+                (user, i) => `
+            <button class="podium-spot podium-rank-${i + 1} ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
+                <div class="num">${formatNumber(value(user))}<small>${unit(user)}</small></div>
+                ${SorUi.glass(9.6, PODIUM_LOOKS[i])}
+                <h3>${displayName(user)}</h3>
+                <p>${i + 1}. hely${user.badge ? `, ${escapeHtml(user.badge)}` : ''}</p>
+            </button>`
+            )
+            .join('');
+
+        if (sorted.length === 0) {
+            $('leaderboardList').innerHTML =
+                '<p class="empty">Még senki sem szerepel a toplistán. Értékelj egy sört, és tiéd lehet az első hely!</p>';
+            return;
+        }
+        $('leaderboardList').innerHTML = sorted
+            .slice(3)
+            .map(
+                (user, i) => `
+            <button class="lb-row ${user.isMe ? 'is-me' : ''}" ${cardAttributes(user)}>
+                <span class="lb-rank">${i + 4}.</span>
+                <span class="lb-name">${displayName(user)}${user.badge ? `<small>${escapeHtml(user.badge)}</small>` : ''}</span>
+                <span class="tube"><i style="--w: ${(value(user) / highest) * 100}%; --i: ${i}"></i></span>
+                <span class="lb-metric">${formatNumber(value(user))}<small>${unit(user)}</small></span>
+            </button>`
+            )
+            .join('');
+    }
+
+    function publicProfileHtml({ stats, topBeers, topDrinks, isMe, isPublic }) {
+        const stat = (value, label) => `<div class="kpi-card"><b>${value}</b><span>${label}</span></div>`;
+        const fact = (label, value) =>
+            value ? `<p class="pp-fact">${label}: <strong>${escapeHtml(value)}</strong></p>` : '';
+        const topList = (items, lookOfType, emptyText) =>
+            (items || [])
+                .map((item) =>
+                    topItemHtml({
+                        name: item.name,
+                        look: lookOfType(item.type),
+                        score: item.avg,
+                        details: item.type,
+                        value: formatNumber(item.avg, 1)
+                    })
+                )
+                .join('') || `<p class="pp-fact">${emptyText}</p>`;
+
+        return `
+            ${isMe && !isPublic ? `<div class="notice">${SorUi.icon('lock')}<span>A profilod most rejtett, ezt az előnézetet csak te látod.</span></div>` : ''}
+            <div class="kpi-grid three">
+                ${stat(stats.totalCount, 'értékelés')}
+                ${stat(formatNumber(stats.avgScore, 2), 'átlagpont')}
+                ${stat(stats.currentStreak, 'hetes széria')}
+                ${stat(stats.achievementCount, 'kupak')}
+                ${stat(stats.beerCount, 'sör')}
+                ${stat(stats.drinkCount, 'ital')}
+            </div>
+            ${fact('Kedvenc típus', stats.favType)}
+            ${fact('Kedvenc hely', stats.favLocation)}
+            ${fact('Első értékelés', stats.firstDate)}
+            <h3>Top sörök</h3>
+            ${topList(topBeers, SorUi.beerLook, 'Még nincs értékelt sör.')}
+            <h3>Top italok</h3>
+            ${topList(topDrinks, SorUi.drinkLook, 'Még nincs értékelt ital.')}`;
+    }
+
+    window.openPublicProfile = async function (publicId) {
+        const body = $('publicProfileBody');
+        $('publicProfileName').textContent = 'Betöltés...';
+        $('publicProfileBadge').textContent = '';
+        $('publicProfileAvatar').textContent = '';
+        body.innerHTML = '<div class="recap-spinner"></div>';
+        openModal('publicProfileModal');
+        try {
+            const profile = await api('GET_PUBLIC_PROFILE', { publicId });
+            $('publicProfileName').textContent = profile.name + (profile.isMe ? ' (Te)' : '');
+            $('publicProfileBadge').textContent = profile.badge || '';
+            $('publicProfileAvatar').textContent = nameInitial(profile.name);
+            body.innerHTML = publicProfileHtml(profile);
+        } catch (error) {
+            $('publicProfileName').textContent = 'Hoppá!';
+            body.innerHTML = `<p class="empty">${escapeHtml(error.message || 'A profil nem érhető el.')}</p>`;
+        }
+    };
+    window.closePublicProfileModal = () => closeModal('publicProfileModal');
+    closeOnBackdropClick('publicProfileModal', closePublicProfileModal);
+
+    $('leaderboardSortSelector').addEventListener('change', renderLeaderboard);
+    $('refreshLeaderboardBtn').addEventListener('click', loadLeaderboard);
+    $('publicProfileToggle').addEventListener('change', (e) => setPublicProfileOptIn(e.target.checked));
+    $('enablePublicProfileBtn').addEventListener('click', async (e) => {
+        const button = e.currentTarget;
+        button.disabled = true;
+        await setPublicProfileOptIn(true);
+        button.disabled = false;
+        loadLeaderboard();
+    });
+
+    // --- Egyszeri bejelentő a toplistáról ---
+    function maybeShowLeaderboardAnnouncement() {
+        const userData = getUserData();
+        if (!userData) return;
+        const seenKey = `seen_leaderboard_announce_${userData.email}`;
+        if (localStorage.getItem(seenKey)) return;
+        localStorage.setItem(seenKey, 'true');
+        if (isMyProfilePublic()) return; // másik eszközön már bekapcsolta
+
+        openModal('featureAnnouncementModal');
+        setTimeout(() => {
+            [0.3, 0.7].forEach((x) =>
+                fireConfetti({ particleCount: 60, spread: 75, origin: { x, y: 0.45 }, zIndex: 10050 })
+            );
+        }, 500);
+    }
+
+    window.dismissLeaderboardFeature = () => closeModal('featureAnnouncementModal');
+    window.acceptLeaderboardFeature = async function () {
+        dismissLeaderboardFeature();
+        showSuccess('Nyilvános profil bekapcsolva! Irány a Toplista!');
+        fireConfetti({ particleCount: 120, spread: 100, origin: { y: 0.6 }, zIndex: 10050 });
+        await setPublicProfileOptIn(true, true); // megvárjuk, hogy a listán már szerepeljen
+        document.querySelector('.nav-item[data-tab-content="user-leaderboard-content"]')?.click();
+    };
+
+    // ============================================================
+    // ÖTLETLÁDA
+    // ============================================================
+
+    const IDEA_DONE = 'Megcsinálva';
+    let ownPendingIdeas = []; // törléshez: a szerver a saját függő ötletek sorszámát várja
+
+    async function handleIdeaSubmit(e) {
+        e.preventDefault();
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Küldés folyamatban');
+        try {
+            const result = await api('SUBMIT_IDEA', {
+                ideaText: $('ideaText').value,
+                isAnonymous: $('ideaAnonymous').checked
+            });
+            showSuccess(result.message || 'Ötlet sikeresen beküldve! Köszi!');
+            $('ideaText').value = '';
+            loadUserIdeas();
+        } catch (error) {
+            showError(error.message || 'Hiba történt.');
+        } finally {
+            restore();
+        }
+    }
+
+    async function loadUserIdeas() {
+        const pendingList = $('pendingIdeasList');
+        pendingList.innerHTML = '<div class="recap-spinner"></div>';
+        try {
+            const ideas = await api('GET_ALL_IDEAS');
+            const doneIdeas = ideas.filter((idea) => idea.status === IDEA_DONE);
+            const pendingIdeas = ideas.filter((idea) => idea.status !== IDEA_DONE);
+            ownPendingIdeas = pendingIdeas.filter((idea) => idea.isMine).sort((a, b) => a.index - b.index);
+
+            $('hallOfFameList').innerHTML =
+                doneIdeas.map(doneIdeaHtml).join('') ||
+                '<p class="empty">Még üres a dicsőségfal. Küldj be egy jó ötletet!</p>';
+            pendingList.innerHTML =
+                pendingIdeas.map(pendingIdeaHtml).join('') ||
+                (ideas.length ? '' : '<p class="empty">Még nincsenek ötletek. Légy te az első!</p>');
+        } catch (error) {
+            console.error('Hiba az ötletek betöltésekor:', error);
+            pendingList.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
+        }
+    }
+
+    const ideaBadgeHtml = (idea) => (idea.badge ? `<span class="fame-badge">${escapeHtml(idea.badge)}</span>` : '');
+
+    const ideaDate = ({ date }) => parseBeerDate(date)?.toLocaleDateString('hu-HU') || escapeHtml(date);
+
+    const doneIdeaHtml = (idea) => `
+        <article class="fame-card">
+            <p class="fame-idea">${escapeHtml(idea.idea)}</p>
+            <p class="fame-name">${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}<br>${ideaDate(idea)}</p>
+        </article>`;
+
+    // Szavazógomb + számláló (ötleteknél és ajánlásoknál is)
+    const voteHtml = (type, index, { hasVoted, voteCount }) => `
+        <div class="vote-container">
+            <button type="button" class="vote-btn ${hasVoted ? 'active' : ''}" onclick="handleVote('${type}', ${index}, this)" aria-label="Szavazok rá">${SorUi.icon('vote')}</button>
+            <span class="vote-count">${escapeHtml(voteCount)}</span>
+        </div>`;
+
+    // Kis kerek ikongomb a kártyákon (törlés, szerkesztés, jelentés)
+    const iconButton = (className, icon, label, onclick) =>
+        `<button type="button" class="icb ${className}" onclick="${onclick}" title="${label}" aria-label="${label}">${SorUi.icon(icon)}</button>`;
+
+    // A sajátomat törölhetem, másét jelenthetem
+    function pendingIdeaHtml(idea) {
+        const actionBtn = idea.isMine
+            ? iconButton('delete-idea-btn', 'trash', 'Törlés', `deleteUserIdea(${ownPendingIdeas.indexOf(idea)})`)
+            : iconButton(
+                  'report-idea-btn',
+                  'flag',
+                  'Jelentés',
+                  `openReportModal('Ötlet', ${idea.index}, ${toJsArg(idea.idea)})`
+              );
+        return `
+            <article class="pending-idea-card">
+                ${voteHtml('idea', idea.index, idea)}
+                <div class="pending-content">
+                    <h4>${escapeHtml(idea.idea)}</h4>
+                    <p>${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}, ${ideaDate(idea)}<br>${escapeHtml(idea.status)}</p>
+                </div>
+                ${actionBtn}
+            </article>`;
+    }
+
+    async function loadAllIdeasForAdmin() {
+        const tableBody = $('adminIdeasTableBody');
+        tableBody.innerHTML = '<tr><td colspan="5" class="no-results">Betöltés...</td></tr>';
+        try {
+            const ideas = await api('GET_ALL_IDEAS');
+            tableBody.innerHTML =
+                ideas
+                    .map((idea) => {
+                        const isDone = idea.status === IDEA_DONE;
+                        return `
+                    <tr>
+                        <td class="cell-nowrap">${ideaDate(idea)}</td>
+                        <td>${escapeHtml(idea.submitter)}<br><small>${escapeHtml(idea.email)}</small></td>
+                        <td>${escapeHtml(idea.idea)}</td>
+                        <td><span class="status" style="--c: ${isDone ? '#6aa329' : '#ffb81c'}">${escapeHtml(idea.status)}</span></td>
+                        <td>${isDone ? '' : `<button type="button" class="btn sm mark-done-btn" onclick="markIdeaAsDone(${idea.index})">Kész</button>`}</td>
+                    </tr>`;
+                    })
+                    .join('') || '<tr><td colspan="5" class="no-results">Nincsenek beküldött ötletek.</td></tr>';
+        } catch (error) {
+            console.error('Hiba az ötletek betöltésekor:', error);
+            tableBody.innerHTML = '<tr><td colspan="5" class="no-results">Hiba a betöltéskor.</td></tr>';
+            showError('Hiba az admin lista betöltésekor.');
+        }
+    }
+    window.loadAllIdeasForAdmin = loadAllIdeasForAdmin;
+
+    window.markIdeaAsDone = async function (index) {
+        const question = "Biztosan megjelölöd ezt az ötletet 'Megcsinálva' státusszal? Ezzel kikerül a Dicsőségfalra!";
+        if (!confirm(question)) return;
+        try {
+            await api('UPDATE_IDEA_STATUS', { index, newStatus: IDEA_DONE });
+            showSuccess('Státusz frissítve! Irány a dicsőségfal!');
+            loadAllIdeasForAdmin();
+        } catch (error) {
+            showError(error.message || 'Hiba a mentéskor.');
+        }
+    };
+
+    // --- Szavazás: a felület azonnal vált, hiba esetén visszaáll ---
+    window.handleVote = async function (type, index, button) {
+        const counter = button.nextElementSibling;
+        const previousCount = parseInt(counter.textContent, 10) || 0;
+        const isUpvote = !button.classList.contains('active');
+
+        button.classList.toggle('active', isUpvote);
+        counter.textContent = Math.max(0, previousCount + (isUpvote ? 1 : -1));
+        if (isUpvote) {
+            const rect = button.getBoundingClientRect();
+            fireConfetti({
+                particleCount: 20,
+                spread: 40,
+                origin: {
+                    x: (rect.left + rect.width / 2) / window.innerWidth,
+                    y: (rect.top + rect.height / 2) / window.innerHeight
+                },
+                colors: ['#ff7a5c', '#ffbf1f'],
+                disableForReducedMotion: true,
+                scalar: 0.6
+            });
+        }
+
+        try {
+            await api('VOTE_CONTENT', { type, index, isUpvote });
+        } catch (error) {
+            console.error('Hiba a szavazáskor:', error);
+            showError('Nem sikerült elmenteni a szavazatot.');
+            counter.textContent = previousCount;
+            button.classList.toggle('active', !isUpvote);
+        }
+    };
+
+    // --- Tartalom jelentése ---
+    window.openReportModal = function (type, contentId, contentName) {
+        $('reportType').value = type;
+        $('reportContentId').value = contentId;
+        $('reportTargetName').textContent = contentName || `#${contentId}`;
+        openModal('reportModal', false);
+    };
+    window.closeReportModal = function () {
+        closeModal('reportModal');
+        $('reportForm').reset();
+    };
+
+    $('reportForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const button = e.target.querySelector('.auth-btn');
+        setLoading(button, true);
+        try {
+            await api('REPORT_CONTENT', {
+                type: $('reportType').value,
+                contentId: $('reportContentId').value,
+                reason: `${$('reportReason').value} ${$('reportDetails').value}`
+            });
+            showSuccess('Jelentés sikeresen elküldve!');
+            closeReportModal();
+        } catch (error) {
+            showError(error.message || 'Hiba a küldéskor.');
+        } finally {
+            setLoading(button, false);
+        }
+    });
+
+    // ============================================================
+    // EREDMÉNYEK (ACHIEVEMENTEK) ÉS RANGOK
+    // ============================================================
+
+    const SPIRITS = ['Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr'];
+    const countTypes = (pattern) => (beers) => beers.filter((beer) => pattern.test(beer.type || '')).length;
+    const countCategories =
+        (...categories) =>
+        (beers, drinks) =>
+            drinks.filter((drink) => categories.includes(drink.category)).length;
+    const countAll = (matches) => (beers, drinks) => [...beers, ...drinks].filter(matches).length;
+    const overallAverage = (beers, drinks) => averageOf([...beers, ...drinks]);
+    const hasEnoughRatings = (beers, drinks) => beers.length + drinks.length > 5;
+
+    // Az eredmény akkor jár, ha a progress eléri a targetet – kivéve, ahol saját isUnlocked feltétel van.
+    // cap: a kupakra nyomott rövid felirat; color: a kupak színe (alapból sörsárga)
+    const DRINK_CAP = '#ff7a5c';
+    const TOTAL_CAP = '#8fa0ff';
+    const ACHIEVEMENTS = [
+        // Mennyiség
+        ...[
+            ['cnt_1', 'Első korty', 1],
+            ['cnt_5', 'Bemelegítés', 5],
+            ['cnt_10', 'Amatőr', 10],
+            ['cnt_25', 'Rendszeres', 25],
+            ['cnt_50', 'Profi', 50],
+            ['cnt_100', 'Sörmester', 100]
+        ].map(([id, title, target]) => ({
+            id,
+            cap: String(target),
+            title,
+            target,
+            desc: `Értékelj ${target} sört`,
+            progress: (beers) => beers.length
+        })),
+        ...[
+            ['drk_1', 'Kóstoló', 1],
+            ['drk_10', 'Mixer', 10],
+            ['drk_50', 'Sommelier', 50]
+        ].map(([id, title, target]) => ({
+            id,
+            cap: String(target),
+            color: DRINK_CAP,
+            title,
+            target,
+            desc: `Értékelj ${target} italt`,
+            progress: (beers, drinks) => drinks.length
+        })),
+        ...[
+            ['total_10', 'Kezdő I.', 10, 'Összesen 10 értékelés (sör és ital)'],
+            ['total_50', 'Haladó II.', 50, 'Összesen 50 értékelés'],
+            ['total_200', 'Legenda', 200, 'Összesen 200 értékelés']
+        ].map(([id, title, target, desc]) => ({
+            id,
+            cap: String(target),
+            color: TOTAL_CAP,
+            title,
+            target,
+            desc,
+            progress: (beers, drinks) => beers.length + drinks.length
+        })),
+
+        // Pontszámok
+        {
+            id: 'score_max',
+            cap: '10',
+            title: 'Mennyei',
+            desc: 'Adj 10 pontot valamire',
+            target: 1,
+            progress: countAll((item) => toNumber(item.avg) >= 10)
+        },
+        {
+            id: 'score_min',
+            cap: '<2',
+            title: 'Moslék',
+            desc: 'Adj 2 pont alatt valamire',
+            target: 1,
+            progress: countAll((item) => toNumber(item.avg) > 0 && toNumber(item.avg) < 2)
+        },
+        {
+            id: 'score_perf_look',
+            cap: 'Szép',
+            title: 'Szépkilátás',
+            desc: '10-es külalak',
+            target: 1,
+            progress: countAll((item) => toNumber(item.look) === 10)
+        },
+        {
+            id: 'score_perf_smell',
+            cap: 'Illat',
+            title: 'Illatfelhő',
+            desc: '10-es illat',
+            target: 1,
+            progress: countAll((item) => toNumber(item.smell) === 10)
+        },
+        {
+            id: 'score_perf_taste',
+            cap: 'Íz',
+            title: 'Ízorgia',
+            desc: '10-es íz',
+            target: 1,
+            progress: countAll((item) => toNumber(item.taste) === 10)
+        },
+        {
+            id: 'avg_high',
+            cap: '8+',
+            title: 'Szigorú',
+            desc: 'Az átlagod 8 felett van, legalább 6 értékelésből',
+            target: 8,
+            unit: 'pont',
+            progress: overallAverage,
+            isUnlocked: (beers, drinks) => hasEnoughRatings(beers, drinks) && overallAverage(beers, drinks) > 8
+        },
+        {
+            id: 'avg_low',
+            cap: '4−',
+            title: 'Kritikus',
+            desc: 'Az átlagod 4 alatt van, legalább 6 értékelésből',
+            target: 4,
+            unit: 'pont',
+            lowerIsBetter: true, // itt nincs értelme százalékos sávnak
+            progress: overallAverage,
+            isUnlocked: (beers, drinks) => hasEnoughRatings(beers, drinks) && overallAverage(beers, drinks) < 4
+        },
+        {
+            id: 'precision',
+            cap: '7,5',
+            title: 'Tizedes',
+            desc: 'Legyen egy tört átlagod, például 7,5',
+            target: 1,
+            progress: countAll((item) => toNumber(item.avg) % 1 !== 0)
+        },
+
+        // Típusok
+        {
+            id: 'type_ipa',
+            cap: 'IPA',
+            title: 'Komlófej',
+            desc: '3 IPA típusú sör',
+            target: 3,
+            progress: countTypes(/ipa/i)
+        },
+        {
+            id: 'type_lager',
+            cap: 'Láger',
+            title: 'Klasszikus',
+            desc: '5 lager vagy pilsner',
+            target: 5,
+            progress: countTypes(/lager|pils/i)
+        },
+        {
+            id: 'type_stout',
+            cap: 'Stout',
+            title: 'Feketeöves',
+            desc: '3 stout vagy porter',
+            target: 3,
+            progress: countTypes(/stout|porter|barna/i)
+        },
+        {
+            id: 'type_fruit',
+            cap: 'Meggy',
+            title: 'Gyümölcsös',
+            desc: '3 gyümölcsös sör',
+            target: 3,
+            progress: countTypes(/gyüm|meggy|málna/i)
+        },
+        {
+            id: 'type_biza',
+            cap: 'Búza',
+            title: 'Búzamező',
+            desc: '3 búzasör',
+            target: 3,
+            progress: countTypes(/búza|wheat|weiss/i)
+        },
+        {
+            id: 'cat_wine',
+            cap: 'Bor',
+            color: DRINK_CAP,
+            title: 'Borász',
+            desc: '3 bor',
+            target: 3,
+            progress: countCategories('Bor')
+        },
+        {
+            id: 'cat_spirit',
+            cap: 'Rövid',
+            color: DRINK_CAP,
+            title: 'Rövid',
+            desc: '5 tömény, például pálinka vagy whisky',
+            target: 5,
+            progress: countCategories(...SPIRITS)
+        },
+        {
+            id: 'type_cocktail',
+            cap: 'Mix',
+            color: DRINK_CAP,
+            title: 'Koktélkirály',
+            desc: '3 koktél',
+            target: 3,
+            progress: countCategories('Koktél')
+        },
+        {
+            id: 'type_champagne',
+            cap: 'Pezsgő',
+            color: DRINK_CAP,
+            title: 'Pezsgő pillanat',
+            desc: '3 pezsgő',
+            target: 3,
+            progress: countCategories('Pezsgő')
+        },
+        {
+            id: 'type_alcohol_free',
+            cap: '0%',
+            color: DRINK_CAP,
+            title: 'Józan élet',
+            desc: '3 alkoholmentes tétel',
+            target: 3,
+            progress: countAll((item) => item.type === 'Nem alkoholos')
+        }
     ];
 
-    // --- 3. SZINT MEGHATÁROZÁSA ---
-    let currentLevelIndex = 0;
-    for (let i = LOCAL_LEVELS.length - 1; i >= 0; i--) {
-        if (unlockedCount >= LOCAL_LEVELS[i].min) {
-            currentLevelIndex = i;
-            break;
+    const LEVELS = [
+        { name: 'Kezdő', min: 0 },
+        { name: 'Lelkes', min: 5 },
+        { name: 'Haladó', min: 10 },
+        { name: 'Ínyenc', min: 20 },
+        { name: 'Szakértő', min: 35 },
+        { name: 'Mester', min: 50 },
+        { name: 'Legenda', min: 75 }
+    ];
+
+    const isAchievementReached = ({ isUnlocked, progress, target }) =>
+        isUnlocked
+            ? isUnlocked(currentUserBeers, currentUserDrinks)
+            : progress(currentUserBeers, currentUserDrinks) >= target;
+
+    // Az eredményeket a szerver számolja és tárolja. A helyi számítás csak azt dönti el, érdemes-e szólni neki.
+    async function checkAchievements() {
+        const getUnlockedIds = () => new Set((getUserData()?.achievements?.unlocked || []).map(({ id }) => id));
+        if (!getUserData()) return;
+        const unlockedIds = getUnlockedIds();
+        if (!ACHIEVEMENTS.some((achi) => !unlockedIds.has(achi.id) && isAchievementReached(achi))) return;
+
+        try {
+            const { achievements } = await api('UPDATE_ACHIEVEMENTS');
+            const knownIds = getUnlockedIds();
+            const newIds = new Set(achievements.unlocked.map(({ id }) => id).filter((id) => !knownIds.has(id)));
+            patchUserData({ achievements });
+            ACHIEVEMENTS.filter(({ id }) => newIds.has(id)).forEach(showAchievementToast);
+        } catch (error) {
+            console.error('Hiba az eredmények mentésekor:', error);
         }
     }
-    const currentLevel = LOCAL_LEVELS[currentLevelIndex];
-    const nextLevel = LOCAL_LEVELS[currentLevelIndex + 1];
 
-    console.log(`>>> Jelenlegi szint: ${currentLevel.name} (Min: ${currentLevel.min})`);
-
-    // --- 4. PROGRESS BAR MATEK ÉS FRISSÍTÉS ---
-    const progressBar = document.getElementById('achievementProgressBar');
-    const progressText = document.getElementById('achievementProgressText');
-    const levelBadge = document.getElementById('currentLevelDisplay');
-    
-    if (progressBar && progressText) {
-        if (nextLevel) {
-            // MATEMATIKA:
-            const levelStart = currentLevel.min;    // Pl. 5
-            const levelEnd = nextLevel.min;         // Pl. 10
-            
-            // Biztosítjuk, hogy ne legyen negatív szám (Math.max)
-            const progressInLevel = Math.max(0, unlockedCount - levelStart);
-            const totalDistance = Math.max(1, levelEnd - levelStart); // Ne osszunk nullával
-            const remaining = Math.max(0, levelEnd - unlockedCount);
-
-            console.log(`>>> MATEK: ${progressInLevel} szerzett a szinten belül. Cél távolság: ${totalDistance}.`);
-
-            // Százalék számítás
-            let percent = (progressInLevel / totalDistance) * 100;
-            
-            // Biztonsági korlát (0-100%)
-            if (isNaN(percent)) percent = 0;
-            percent = Math.max(0, Math.min(100, percent));
-
-            console.log(`>>> SZÁZALÉK: ${percent}%`);
-
-            // --- UI FRISSÍTÉS ---
-            progressBar.style.width = `${percent}%`;
-            progressBar.style.background = `linear-gradient(90deg, ${currentLevel.color}, ${nextLevel.color})`;
-            
-            // JAVÍTOTT KIÍRÁS:
-            const percentRounded = Math.round(percent);
-            
-            progressText.innerHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 250px;">
-                    <span style="font-weight:bold; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,0.8);">
-                        ${unlockedCount} / ${levelEnd}
-                    </span>
-                    <span style="font-size: 0.85rem; color: #eee; text-shadow: 0 1px 3px rgba(0,0,0,0.8); white-space: nowrap;">
-                        Még <b>${remaining} db</b> <span style="color: #ffd700;">(${percentRounded}%)</span>
-                    </span>
-                </div>
-            `;
-            
-        } else {
-            // MAX SZINT ELÉRVE
-            console.log(">>> MAX SZINT ELÉRVE");
-            progressBar.style.width = '100%';
-            progressBar.style.background = 'linear-gradient(90deg, #f1c40f, #e67e22)';
-            progressText.innerHTML = `🏆 MAX SZINT ELÉRVE! (${unlockedCount} db)`;
+    // A titkos eredményhez az easter_egg.js is ezt hívja
+    window.saveAchievementsToCloud = async function (achievements, badge) {
+        try {
+            const saved = await api('UPDATE_ACHIEVEMENTS', { achievements, badge });
+            patchUserData({ achievements: saved.achievements, badge: saved.badge });
+        } catch (error) {
+            console.error('Hiba az eredmények mentésekor:', error);
         }
-    } else {
-        console.error(">>> HIBA: Nem találom a Progress Bar HTML elemeket (achievementProgressBar vagy achievementProgressText). Ellenőrizd az index.html-t!");
-    }
-
-    // --- 5. BADGE FRISSÍTÉSE ---
-    if (levelBadge) {
-        levelBadge.textContent = currentLevel.name;
-        levelBadge.style.background = currentLevel.color;
-        levelBadge.style.boxShadow = `0 0 10px ${currentLevel.color}`;
-    }
-
-    // --- 6. IKONOK KIRAJZOLÁSA ---
-    grid.innerHTML = '';
-    
-    if (typeof ACHIEVEMENTS !== 'undefined') {
-        ACHIEVEMENTS.forEach(achi => {
-        const isUnlocked = unlockedIds.includes(achi.id);
-        const cardClass = isUnlocked ? 'achi-card unlocked' : 'achi-card';
-        const statusIcon = isUnlocked ? '✅' : '🔒';
-        const iconStyle = !isUnlocked ? 'filter: grayscale(1); opacity: 0.5;' : '';
-
-        let dateStr = '';
-        let progressHtml = '';
-
-        if (isUnlocked) {
-            const data = userData.achievements.unlocked.find(u => u.id === achi.id);
-            if (data && data.date) {
-                // ✅ JAVÍTVA
-                dateStr = `<div style="font-size:0.6rem; margin-top:5px; color:#ffd700;">Megszerezve: ${escapeHtml(data.date)}</div>`;
-            }
-        } else {
-            if (achi.getProgress) {
-                const allBeers = currentUserBeers || [];
-                const allDrinks = currentUserDrinks || [];
-                const p = achi.getProgress(allBeers, allDrinks);
-                
-                let percent = 0;
-                if (p.inverse) {
-                    percent = 0;
-                } else {
-                    percent = (p.current / p.target) * 100;
-                }
-                percent = Math.min(100, Math.max(0, percent));
-                
-                // ✅ JAVÍTVA - escapeHtml a unit-ra is
-                const unit = escapeHtml(p.suffix || '');
-
-                progressHtml = `
-                    <div class="achi-progress-container">
-                        <div class="achi-progress-text">${p.current} / ${p.target} ${unit}</div>
-                        <div class="achi-progress-bar-bg">
-                            <div class="achi-progress-bar-fill" style="width: ${percent}%"></div>
-                        </div>
-                    </div>
-                `;
-            }
-        }
-
-        // ✅ JAVÍTVA - minden mező escape-elve
-        const html = `
-        <div class="${cardClass}" title="${escapeHtml(achi.title)}">
-            <span class="achi-icon" style="${iconStyle}">${achi.icon}</span>
-            <div class="achi-title">${escapeHtml(achi.title)}</div>
-            <div class="achi-desc">${escapeHtml(achi.desc)}</div>
-            ${dateStr}
-            ${progressHtml}
-            <div style="position: absolute; top: 5px; right: 5px; font-size: 0.8rem;">${statusIcon}</div>
-        </div>
-        `;
-        grid.insertAdjacentHTML('beforeend', html);
-    });
-    } else {
-        console.error(">>> HIBA: Az ACHIEVEMENTS tömb nem elérhető.");
-    }
-
-    // Badge választó frissítése
-    if (typeof updateBadgeSelector === 'function') {
-        updateBadgeSelector(currentLevel.name, userData.badge);
-    }
-}
-window.renderAchievements = renderAchievements;
-
-// --- BADGE VÁLASZTÓ FRISSÍTÉSE ---
-function updateBadgeSelector(maxLevelName, currentBadge) {
-    const select = document.getElementById('userBadgeSelector');
-    if (!select) return;
-
-    select.innerHTML = '<option value="">Nincs</option>';
-    
-    // Csak azokat a rangokat választhatja, amit már elért
-    let canSelect = true;
-    LEVELS.forEach(lvl => {
-        if (canSelect) {
-            const selected = (lvl.name === currentBadge) ? 'selected' : '';
-            select.insertAdjacentHTML('beforeend', `<option value="${lvl.name}" ${selected}>${lvl.name}</option>`);
-        }
-        // Ha elértük a jelenlegi szintjét, a többit nem rakjuk be (vagy letiltjuk)
-        if (lvl.name === maxLevelName) {
-            canSelect = false;
-        }
-    });
-
-    // Ha megváltoztatja, mentsük el
-    select.onchange = async () => {
-        const userData = JSON.parse(localStorage.getItem('userData'));
-        userData.badge = select.value;
-        localStorage.setItem('userData', JSON.stringify(userData));
-        syncSettingsToCloud();
-        
-        // Frissítjük a UI-t (Headerben a badge)
-        updateHeaderBadge();
-        
-        // Mentés felhőbe
-        await saveAchievementsToCloud(userData.achievements, userData.badge);
-        showSuccess('Rang sikeresen beállítva!');
     };
-}
 
-// --- FEJLÉC BADGE MEGJELENÍTÉSE ---
-function updateHeaderBadge() {
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    const welcomeMsg = document.getElementById('userWelcomeMessage');
-    
-    if (welcomeMsg && userData) {
-        const oldBadge = welcomeMsg.querySelector('.user-badge-display');
-        if (oldBadge) oldBadge.remove();
+    function renderAchievements() {
+        const { achievements, badge } = getUserData() || {};
+        const unlocked = achievements?.unlocked || [];
+        const unlockDates = new Map(unlocked.map(({ id, date }) => [id, date]));
 
-        if (userData.badge) {
-            const badgeSpan = document.createElement('span');
-            badgeSpan.className = 'user-badge-display';
-            // ✅ ÚJ: textContent használata innerHTML helyett
-            badgeSpan.textContent = userData.badge; // Biztonságos!
-            welcomeMsg.appendChild(badgeSpan);
-        }
+        const levelIndex = LEVELS.findLastIndex((level) => unlocked.length >= level.min);
+        const level = LEVELS[levelIndex];
+        renderLevelProgress(unlocked.length, level, LEVELS[levelIndex + 1]);
+
+        $('achievementsGrid').innerHTML = ACHIEVEMENTS.map((achi) =>
+            achievementHtml(achi, unlockDates.has(achi.id), unlockDates.get(achi.id))
+        ).join('');
+        updateBadgeSelector(LEVELS.slice(0, levelIndex + 1), badge);
     }
-}
-// --- TOAST ÉRTESÍTÉS ---
-function showAchievementToast(achi) {
-    const toast = document.createElement('div');
-    toast.className = 'achievement-toast';
-    toast.innerHTML = `
-        <div style="font-size: 2rem;">${achi.icon}</div>
-        <div>
-            <div style="font-weight:700; color:#ffd700; font-size:0.8rem; text-transform:uppercase;">Új Eredmény!</div>
-            <div style="font-weight:600; font-size:1rem;">${achi.title}</div>
-            <div style="font-size:0.8rem; opacity:0.8;">${achi.desc}</div>
-        </div>
-    `;
-    
-    document.body.appendChild(toast);
-    
-    // Animáció
-    requestAnimationFrame(() => {
-        toast.classList.add('active');
+    window.renderAchievements = renderAchievements;
+
+    function renderLevelProgress(count, level, nextLevel) {
+        $('currentLevelDisplay').textContent = level.name;
+        const progress = nextLevel ? (count - level.min) / (nextLevel.min - level.min) : 1;
+        $('achievementProgressBar').style.setProperty('--w', `${Math.max(6, progress * 100)}%`); // a habcsík üresen is látsszon
+        $('achievementProgressText').textContent = nextLevel
+            ? `${count} kupakod van, még ${nextLevel.min - count} kell a következő ranghoz: ${nextLevel.name}`
+            : `${count} kupakod van, elérted a legmagasabb rangot!`;
+    }
+
+    // Kupak: koppintásra megfordul, és a hátoldalán ott a feltétel
+    function achievementHtml(achi, isUnlocked, date) {
+        const { cap, color, title, desc, target, unit, lowerIsBetter } = achi;
+        const current = isUnlocked ? target : achi.progress(currentUserBeers, currentUserDrinks);
+        const progress = lowerIsBetter ? 0 : Math.min(1, current / target);
+        let status = '';
+        if (isUnlocked) status = date ? escapeHtml(date) : 'Megvan';
+        else if (target > 1)
+            status = `${unit ? `${formatNumber(current, 1)} ${unit}` : `${Math.min(current, target)} / ${target}`}`;
+        return `
+            <button type="button" class="achi-card ${isUnlocked ? 'unlocked' : ''}" data-achievement="${achi.id}" aria-pressed="false">
+                <span class="achi-flip">
+                    ${SorUi.cap(cap, { unlocked: isUnlocked, progress, color })}
+                    <span class="achi-back">${desc}</span>
+                </span>
+                ${title}${status ? `<small>${status}</small>` : ''}
+            </button>`;
+    }
+
+    $('achievementsGrid').addEventListener('click', (e) => {
+        const card = e.target.closest('[data-achievement]');
+        if (card) card.setAttribute('aria-pressed', card.getAttribute('aria-pressed') !== 'true');
     });
 
-    // Hang lejátszása (opcionális, rövid "pop" hang)
-    // const audio = new Audio('achievement_sound.mp3'); audio.play().catch(e=>{});
+    // Csak a már elért rangok közül lehet választani
+    function updateBadgeSelector(reachedLevels, currentBadge) {
+        $('userBadgeSelector').innerHTML =
+            '<option value="">Nincs</option>' +
+            reachedLevels
+                .map(
+                    ({ name }) => `<option value="${name}" ${name === currentBadge ? 'selected' : ''}>${name}</option>`
+                )
+                .join('');
+    }
 
-    setTimeout(() => {
-        toast.classList.remove('active');
-        setTimeout(() => toast.remove(), 500);
-    }, 4000);
-}
-
-// ======================================================
-// === INICIALIZÁLÁS (AZ ADATOK BETÖLTÉSEKOR) ===
-// ======================================================
-
-// Ezt a részt be kell szúrni a `loadUserData` függvény végére, 
-// illetve a `loadUserDrinks` végére a fő kódban!
-// De mivel ez a fájl végére kerül, felülírjuk a global függvényhívásokat, 
-// vagy kibővítjük a `switchToUserView`-t.
-
-const originalUserViewInit = switchToUserView;
-
-switchToUserView = function() {
-    // 1. Lefuttatjuk az eredeti inicializálást (betölti a söröket, beállításokat)
-    originalUserViewInit(); 
-
-    // 2. Biztosítjuk, hogy az italok is betöltődjenek (ha még nem történt meg)
-    if (typeof loadUserDrinks === 'function') loadUserDrinks();
-
-    // 3. Adatok és BEÁLLÍTÁSOK szinkronizálása a felhőből
-    // Ezt mindenképp lefuttatjuk induláskor!
-    setTimeout(() => {
-        refreshUserData(); // <--- EZT HÍVJUK MEG, ez húzza le a settingset
-    }, 500);
-
-    // 4. Várakozunk kicsit, hogy az API válaszok (sörök + italok) megérkezzenek
-    // Fontos: Itt hívjuk meg a checkAchievements-t, hogy újraszámolja a százalékokat!
-    setTimeout(async () => {
-        // Ellenőrizzük, vannak-e betöltött adatok
-        if (currentUserBeers.length > 0 || currentUserDrinks.length > 0) {
-            console.log("Adatok betöltve, Achievementek ellenőrzése...");
-            
-            // FONTOS: Ez számolja ki a progress-t az aktuális listák alapján!
-            await checkAchievements(); 
+    $('userBadgeSelector').addEventListener('change', async (e) => {
+        const badge = e.target.value;
+        try {
+            const saved = await api('UPDATE_ACHIEVEMENTS', { badge });
+            patchUserData({ achievements: saved.achievements, badge: saved.badge });
+            showSuccess('Rang sikeresen beállítva!');
+        } catch (error) {
+            handleApiError(error, 'Nem sikerült a rang mentése.');
         }
-        
-        // Frissítjük a vizuális elemeket (Rács + Header Badge)
-        renderAchievements();
         updateHeaderBadge();
-        updateSettingsUI();
-        updateStreakDisplay();
-        
-    }, 1500); // 1.5 mp késleltetés, hogy biztosan meglegyen minden adat a szerverről
-};
-    setTimeout(() => {
-        const linkContainer = document.getElementById('googleLinkBtn');
-        if (linkContainer && typeof google !== 'undefined') {
-            google.accounts.id.renderButton(
-               linkContainer,
-                { theme: "filled_black", size: "medium", text: "continue_with" }
-            );
-       }
-     }, 1000);
-
-// Figyeljük a változásokat (Ha hozzáadunk sört/italt, fusson le az ellenőrzés)
-const originalAddBeer = handleAddBeer;
-handleAddBeer = async function(e) {
-    await originalAddBeer(e);
-    // Sikeres hozzáadás után ellenőrzés
-    setTimeout(() => { checkAchievements(); }, 1500); 
-};
-
-const originalAddDrink = handleAddDrink;
-handleAddDrink = async function(e) {
-    await originalAddDrink(e);
-    // Sikeres hozzáadás után ellenőrzés
-    setTimeout(() => { checkAchievements(); }, 1500);
-};
-    // === JELSZÓ HELYREÁLLÍTÁS ===
-
-// Modal megnyitása
-window.openForgotModal = function() {
-    document.getElementById('loginCard').classList.remove('active'); // Login eltüntetése
-    document.getElementById('forgotPasswordModal').classList.add('active');
-}
-
-// Modal bezárása
-window.closeForgotModal = function() {
-    document.getElementById('forgotPasswordModal').classList.remove('active');
-    document.getElementById('loginCard').classList.add('active'); // Login visszahozása
-}
-
-// Form beküldése (Elfelejtett jelszó)
-const forgotForm = document.getElementById('forgotPasswordForm');
-if (forgotForm) {
-    forgotForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        
-        const email = document.getElementById('forgotEmail').value;
-        const code = document.getElementById('forgotRecoveryCode').value;
-        const newPass = document.getElementById('forgotNewPassword').value;
-        // ÚJ: Megerősítő jelszó kiolvasása
-        const confirmPass = document.getElementById('forgotNewPasswordConfirm').value;
-        
-        const btn = forgotForm.querySelector('.auth-btn');
-        const btnTextSpan = btn.querySelector('.btn-text');
-        const originalText = btnTextSpan ? btnTextSpan.innerText : "Küldés";
-        
-        if(btnTextSpan) {
-            btnTextSpan.innerText = "Mentés folyamatban";
-            btnTextSpan.classList.add('loading-dots');
-        }
-
-        // 1. ÚJ ELLENŐRZÉS: Egyezés vizsgálata
-        if (newPass !== confirmPass) {
-            showError("A két jelszó nem egyezik!");
-            // Opcionális: töröljük a jelszó mezőket, hogy újraírhassa
-            document.getElementById('forgotNewPassword').value = '';
-            document.getElementById('forgotNewPasswordConfirm').value = '';
-            return;
-        }
-
-        // 2. Hossz ellenőrzése
-        if (newPass.length < 8) {
-            showError("Az új jelszó túl rövid (min. 8 karakter)!");
-            return;
-        }
-
-        setLoading(btn, true);
-        try {
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'RESET_PASSWORD', email, recoveryCode: code, newPassword: newPass })
-            });
-            const result = await response.json();
-            
-            if (!response.ok) throw new Error(result.error || "Hiba történt.");
-
-            showSuccess(result.message);
-            closeForgotModal();
-            forgotForm.reset();
-        } catch (error) {
-            showError(error.message);
-        } finally {
-            setLoading(btn, false);
-            if(btnTextSpan) {
-                btnTextSpan.innerText = originalText;
-                btnTextSpan.classList.remove('loading-dots');
-            }
-        }
+        renderAchievements();
     });
-}
-    // === ÚJ "MENŐ" MODAL KEZELÉSE ===
 
-// Kód másolása vágólapra
-window.copyRecoveryCode = function() {
-    const code = document.getElementById('newRecoveryCodeDisplay').textContent;
-    navigator.clipboard.writeText(code).then(() => {
-        // Visszajelzés animáció
-        const feedback = document.getElementById('copyFeedback');
-        feedback.style.opacity = '1';
-        setTimeout(() => { feedback.style.opacity = '0'; }, 2000);
-    }).catch(err => {
-        console.error('Nem sikerült másolni', err);
-    });
-}
-
-// A kód ablak bezárása -> Irány a Login
-window.closeRecoveryModal = function() {
-    document.getElementById('recoveryCodeModal').classList.remove('active');
-    // Kis késleltetéssel beúsztatjuk a logint
-    setTimeout(() => {
-        loginCard.classList.add('active');
-    }, 300);
-}
-    // ======================================================
-    // === ÚJ: FEJLÉC ÖSSZECSUKÁS (HEADER TOGGLE) ===
-    // ======================================================
-    const headerToggleBtn = document.getElementById('headerToggleBtn');
-    const userHeader = document.getElementById('userHeader');
-    
-    if (headerToggleBtn && userHeader) {
-        headerToggleBtn.addEventListener('click', function() {
-            // 1. Osztályok kapcsolása a fejlécen és a gombon
-            userHeader.classList.toggle('manual-collapsed');
-            this.classList.toggle('rotated');
-            
-            // 2. Body osztály kapcsolása (ha a tartalomnak feljebb kell csúsznia)
-            document.body.classList.toggle('header-is-collapsed');
-            
-            // 3. Menő effekt: Ha összecsukjuk, mentsük el a localStorage-ba
-            // Így frissítés után is összecsukva marad, ha úgy hagytad
-            const isCollapsed = userHeader.classList.contains('manual-collapsed');
-            localStorage.setItem('headerCollapsedPreference', isCollapsed);
-            syncSettingsToCloud();
-        });
-
-        // +1. Betöltéskor ellenőrizzük a mentett állapotot
-        const savedState = localStorage.getItem('headerCollapsedPreference');
-        if (savedState === 'true') {
-            userHeader.classList.add('manual-collapsed');
-            headerToggleBtn.classList.add('rotated');
-            document.body.classList.add('header-is-collapsed');
-        }
-    }
-    // ======================================================
-// === AJÁNLÓ RENDSZER (LOGIKA) ===
-// ======================================================
-
-// Kategória definíciók
-const REC_CATEGORIES = {
-    'Sör': ['IPA', 'Lager', 'Pilsner', 'Stout', 'Porter', 'Búza', 'Gyümölcsös', 'Ale', 'Egyéb'],
-    'Ital': ['Energia ital', 'Bor', 'Pezsgő', 'Vermut', 'Pálinka', 'Whisky', 'Vodka', 'Rum', 'Gin', 'Likőr', 'Koktél', 'Üdítő', 'Egyéb']
-};
-
-let allRecommendationsData = []; // Helyi tároló a szűréshez
-
-// 1. Dinamikus kategória betöltő (Modalhoz)
-window.updateRecCategoryOptions = function(selectedValue = null) {
-    const typeSelect = document.getElementById('recItemType');
-    const catSelect = document.getElementById('recCategory');
-    
-    // Ha véletlenül nincs meg az elem (pl. admin nézetben vagyunk), ne dobjon hibát
-    if(!typeSelect || !catSelect) return;
-
-    const currentType = typeSelect.value;
-    catSelect.innerHTML = ''; // Törlés
-    
-    const categories = REC_CATEGORIES[currentType] || ['Egyéb'];
-    categories.forEach(cat => {
-        const option = document.createElement('option');
-        option.value = cat;
-        option.textContent = cat;
-        if (selectedValue && cat === selectedValue) option.selected = true;
-        catSelect.appendChild(option);
-    });
-}
-
-// 2. Modal Megnyitása (ÚJ vagy SZERKESZTÉS)
-window.openRecModal = function(editIndex = -1) {
-    const fabContainer = document.getElementById('fabContainer');
-    if(fabContainer) fabContainer.classList.remove('active');
-
-    const modal = document.getElementById('addRecModal');
-    const form = document.getElementById('addRecForm');
-    const title = document.getElementById('recModalTitle');
-    const btnText = document.getElementById('recSubmitBtnText');
-    const indexInput = document.getElementById('recEditIndex');
-
-    if (editIndex === -1) {
-        // --- ÚJ LÉTREHOZÁSA ---
-        form.reset();
-        title.textContent = "Mit ajánlasz?";
-        btnText.textContent = "AJÁNLÁS BEKÜLDÉSE 🚀";
-        indexInput.value = "-1";
-        updateRecCategoryOptions(); // Default betöltés
-    } else {
-        // --- SZERKESZTÉS ---
-        const rec = allRecommendationsData.find(r => r.originalIndex === editIndex);
-        if (!rec) return;
-
-        title.textContent = "Ajánlás Szerkesztése ✏️";
-        btnText.textContent = "MÓDOSÍTÁS MENTÉSE 💾";
-        indexInput.value = editIndex;
-
-        document.getElementById('recItemName').value = rec.itemName;
-        document.getElementById('recItemType').value = rec.type;
-        document.getElementById('recDescription').value = rec.description;
-        document.getElementById('recAnonymous').checked = rec.isAnon;
-        
-        // Kategóriák frissítése és a mentett érték kiválasztása
-        updateRecCategoryOptions(rec.category);
+    function showAchievementToast({ cap, color, title, desc }) {
+        const content = `${SorUi.cap(cap, { unlocked: true, color })}<span>Új kupak: <b>${title}</b><br>${desc}</span>`;
+        const toast = showToast(content, { type: 'achievement', duration: 4500 });
+        const { left, top, width } = toast.getBoundingClientRect();
+        SorUi.burst({ x: left + width / 2, y: top, amount: 16, reach: 0.6 });
     }
 
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-}
+    // ============================================================
+    // AJÁNLÁSOK
+    // ============================================================
 
-window.closeRecModal = function() {
-    document.getElementById('addRecModal').classList.remove('active');
-    document.body.style.overflow = 'auto';
-}
+    const REC_CATEGORIES = {
+        Sör: ['IPA', 'Lager', 'Pilsner', 'Stout', 'Porter', 'Búza', 'Gyümölcsös', 'Ale', 'Egyéb'],
+        Ital: [
+            'Energia ital',
+            'Bor',
+            'Pezsgő',
+            'Vermut',
+            'Pálinka',
+            'Whisky',
+            'Vodka',
+            'Rum',
+            'Gin',
+            'Likőr',
+            'Koktél',
+            'Üdítő',
+            'Egyéb'
+        ]
+    };
+    const recCategoryOptions = (type) =>
+        (REC_CATEGORIES[type] || []).map((category) => `<option value="${category}">${category}</option>`).join('');
 
-// 3. Beküldés / Mentés kezelése
-const addRecForm = document.getElementById('addRecForm');
-if (addRecForm) {
-    addRecForm.addEventListener('submit', async (e) => {
+    window.updateRecCategoryOptions = () => ($('recCategory').innerHTML = recCategoryOptions($('recItemType').value));
+
+    // Paraméter nélkül új ajánlás, indexszel szerkesztés
+    window.openRecModal = function (editIndex = -1) {
+        closeFabMenu();
+        const isNew = editIndex === -1;
+        const rec = allRecommendationsData.find((item) => item.originalIndex === editIndex);
+        if (!isNew && !rec) return;
+
+        $('addRecForm').reset();
+        $('recEditIndex').value = editIndex;
+        $('recModalTitle').textContent = isNew ? 'Mit ajánlasz?' : 'Ajánlás szerkesztése';
+        $('recSubmitBtnText').textContent = isNew ? 'Beküldöm az ajánlást' : 'Módosítás mentése';
+        if (!isNew) {
+            $('recItemName').value = rec.itemName;
+            $('recItemType').value = rec.type;
+            $('recDescription').value = rec.description;
+            $('recAnonymous').checked = rec.isAnon;
+        }
+        updateRecCategoryOptions();
+        if (!isNew) $('recCategory').value = rec.category;
+        openModal('addRecModal');
+    };
+    window.closeRecModal = () => closeModal('addRecModal');
+
+    $('addRecForm').addEventListener('submit', async (e) => {
         e.preventDefault();
-        
-        const originalIndex = parseInt(document.getElementById('recEditIndex').value);
-        const itemName = document.getElementById('recItemName').value;
-        const itemType = document.getElementById('recItemType').value;
-        const category = document.getElementById('recCategory').value;
-        const description = document.getElementById('recDescription').value;
-        const isAnonymous = document.getElementById('recAnonymous').checked;
-        const btn = addRecForm.querySelector('.auth-btn');
-        const btnTextSpan = btn.querySelector('.btn-text');
-        const originalText = btnTextSpan.innerText;
-        
-        btnTextSpan.innerText = "Küldés folyamatban";
-        btnTextSpan.classList.add('loading-dots');
-
-        const action = originalIndex === -1 ? 'ADD_RECOMMENDATION' : 'EDIT_RECOMMENDATION';
-
-        setLoading(btn, true);
-
+        const originalIndex = parseInt($('recEditIndex').value, 10);
+        const isNew = originalIndex === -1;
+        const restore = showBusy(e.target.querySelector('.auth-btn'), 'Küldés folyamatban');
         try {
-            const bodyData = { 
-                action, 
-                itemName, 
-                itemType, 
-                category, 
-                description, 
-                isAnonymous 
-            };
-
-            if (originalIndex !== -1) {
-                bodyData.originalIndex = originalIndex;
-            }
-
-            const response = await fetch('/api/sheet', {
-                method: 'POST',
-                headers: { 
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-                },
-                body: JSON.stringify(bodyData)
+            await api(isNew ? 'ADD_RECOMMENDATION' : 'EDIT_RECOMMENDATION', {
+                itemName: $('recItemName').value,
+                itemType: $('recItemType').value,
+                category: $('recCategory').value,
+                description: $('recDescription').value,
+                isAnonymous: $('recAnonymous').checked,
+                ...(!isNew && { originalIndex })
             });
-
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || "Hiba történt.");
-
-            showSuccess(originalIndex === -1 ? "Ajánlás sikeresen beküldve! 📢" : "Sikeres módosítás! ✅");
+            showSuccess(isNew ? 'Ajánlás sikeresen beküldve!' : 'Sikeres módosítás!');
             closeRecModal();
-            loadRecommendations(); 
-
+            loadRecommendations();
         } catch (error) {
-            showError(error.message);
+            showError(error.message || 'Hiba történt.');
         } finally {
-            setLoading(btn, false);
-            if(btnTextSpan) {
-            btnTextSpan.innerText = originalText;
-            btnTextSpan.classList.remove('loading-dots');
-            }
+            restore();
         }
     });
-}
 
-// 4. Betöltés
-async function loadRecommendations() {
-    const container = document.getElementById('recommendationsList');
-    if (!container) return;
-    
-    container.innerHTML = '<div class="recap-spinner"></div>';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ action: 'GET_RECOMMENDATIONS' })
-        });
-
-        const recs = await response.json();
-        allRecommendationsData = recs || []; 
-
-        applyRecFilters(); 
-
-    } catch (error) {
-        console.error("Hiba:", error);
-        container.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
-    }
-}
-
-// 5. AJÁNLÁSOK SZŰRÉSE ÉS MEGJELENÍTÉSE (TÖRLÉS GOMBBAL)
-function applyRecFilters() {
-    const container = document.getElementById('recommendationsList');
-    const filterType = document.getElementById('filterRecType').value;
-    const filterCat = document.getElementById('filterRecCategory').value;
-    const filterMyRecs = document.getElementById('filterMyRecs').checked;
-
-    container.innerHTML = '';
-    
-    const filtered = allRecommendationsData.filter(item => {
-        if (filterType !== 'all' && item.type !== filterType) return false;
-        if (filterCat !== 'all' && item.category !== filterCat) return false;
-        if (filterMyRecs && !item.isMine) return false;
-        return true;
-    });
-
-    if (filtered.length === 0) {
-        container.innerHTML = `<p class="rec-no-results">Nincs találat a szűrésre.</p>`;
-        return;
-    }
-
-    filtered.forEach(item => {
-        const isBeer = item.type === 'Sör';
-        const typeClass = isBeer ? 'type-beer' : 'type-drink';
-        const typeIcon = isBeer ? '🍺' : '🍹';
-        const userClass = item.isAnon ? 'rec-user anon' : 'rec-user';
-        
-        const badgeHtml = (item.badge && !item.isAnon) 
-            ? `<span class="user-badge-display tiny">${escapeHtml(item.badge)}</span>` : '';
-
-        // --- GOMBOK LOGIKA ---
-        
-        // 1. Jelentés gomb (Csak ha NEM a sajátom)
-        // Átadjuk: Típus, Tartalom neve, Beküldő emailje
-        const reportBtn = !item.isMine 
-        ? `<button class="report-btn" onclick="openReportModal('Ajánlás', ${item.originalIndex}, '${escapeHtml(item.itemName)}')" title="Jelentés">🚩</button>` 
-        : '';
-
-        // 2. Szerkesztés és Törlés gombok (Csak ha a SAJÁTOM)
-        const ownerBtns = item.isMine 
-            ? `
-                <button class="edit-rec-btn" onclick="openRecModal(${item.originalIndex})" title="Szerkesztés">✏️</button>
-                <button class="delete-rec-btn" onclick="deleteUserRecommendation(${item.originalIndex})" title="Törlés">🗑️</button>
-              ` 
-            : '';
-            
-        // Gombok összefűzése
-        const actionBtns = reportBtn + ownerBtns;
-
-        const editedHtml = item.isEdited 
-            ? `<span class="rec-edited-tag">(módosítva)</span>` 
-            : '';
-
-        const voteActiveClass = item.hasVoted ? 'active' : '';
-
-        const html = `
-        <div class="rec-card ${typeClass}">
-            <div class="rec-action-btns">
-                ${actionBtns}
-            </div>
-            
-            <div style="display: flex; gap: 15px;">
-                <div class="vote-container">
-                    <button class="vote-btn ${voteActiveClass}" onclick="handleVote('recommendation', ${item.originalIndex}, this)">
-                        ▲
-                    </button>
-                    <span class="vote-count">${item.voteCount}</span>
-                </div>
-
-                <div class="rec-main-content" style="flex: 1;">
-                    <div class="rec-header">
-                        <div>
-                            <div class="rec-item-name">${escapeHtml(item.itemName)}</div>
-                            <div class="rec-sub-info">${escapeHtml(item.category)}</div>
-                        </div>
-                        <div class="rec-type-badge">${typeIcon} ${item.type}</div>
-                    </div>
-                    
-                    <div class="rec-desc">
-                        "${escapeHtml(item.description)}"
-                    </div>
-                </div>
-            </div>
-            
-            <div class="rec-footer">
-                <div class="${userClass}">
-                    <span>${item.isAnon ? '🕵️' : '👤'}</span>
-                    <span>${escapeHtml(item.submitter)}</span>
-                    ${badgeHtml}
-                </div>
-                <div class="rec-meta">
-                    <div class="rec-date">${item.date}</div>
-                    ${editedHtml}
-                </div>
-            </div>
-        </div>
-        `;
-        container.insertAdjacentHTML('beforeend', html);
-    });
-}
-
-// 6. Eseménykezelők a szűréshez
-const filterTypeEl = document.getElementById('filterRecType');
-if(filterTypeEl) {
-    filterTypeEl.addEventListener('change', (e) => {
-        const type = e.target.value;
-        const catSelect = document.getElementById('filterRecCategory');
-        
-        catSelect.innerHTML = '<option value="all">Összes kategória</option>';
-        
-        if (type !== 'all' && REC_CATEGORIES[type]) {
-            REC_CATEGORIES[type].forEach(cat => {
-                const opt = document.createElement('option');
-                opt.value = cat;
-                opt.textContent = cat;
-                catSelect.appendChild(opt);
-            });
+    async function loadRecommendations() {
+        const container = $('recommendationsList');
+        container.innerHTML = '<div class="recap-spinner"></div>';
+        try {
+            allRecommendationsData = (await api('GET_RECOMMENDATIONS')) || [];
+            applyRecFilters();
+        } catch (error) {
+            console.error('Hiba az ajánlások betöltésekor:', error);
+            container.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
         }
+    }
+
+    function applyRecFilters() {
+        const type = $('filterRecType').value;
+        const category = $('filterRecCategory').value;
+        const onlyMine = $('filterMyRecs').checked;
+        $('recommendationsList').innerHTML =
+            allRecommendationsData
+                .filter(
+                    (rec) =>
+                        (type === 'all' || rec.type === type) &&
+                        (category === 'all' || rec.category === category) &&
+                        (!onlyMine || rec.isMine)
+                )
+                .map(recommendationHtml)
+                .join('') || '<p class="empty">Nincs ilyen ajánlás.</p>';
+    }
+
+    function recommendationHtml(rec) {
+        const index = rec.originalIndex;
+        const look = rec.type === 'Sör' ? SorUi.beerLook(rec.category) : SorUi.drinkLook(rec.category);
+        const actionBtns = rec.isMine
+            ? iconButton('edit-rec-btn', 'edit', 'Szerkesztés', `openRecModal(${index})`) +
+              iconButton('delete-rec-btn', 'trash', 'Törlés', `deleteUserRecommendation(${index})`)
+            : iconButton(
+                  'report-btn',
+                  'flag',
+                  'Jelentés',
+                  `openReportModal('Ajánlás', ${index}, ${toJsArg(rec.itemName)})`
+              );
+        const badge = rec.badge && !rec.isAnon ? `<span class="fame-badge">${escapeHtml(rec.badge)}</span>` : '';
+
+        return `
+            <article class="rec-card" style="--c: ${SorUi.tintOf(look)}">
+                ${voteHtml('recommendation', index, rec)}
+                <div>
+                    <h3>${escapeHtml(rec.itemName)}</h3>
+                    <p class="rec-kind">${escapeHtml(rec.type)}, ${escapeHtml(rec.category)}</p>
+                    <p class="rec-desc">${escapeHtml(rec.description)}</p>
+                </div>
+                ${SorUi.glass(8, look, { still: true })}
+                <footer class="rec-foot">
+                    <div><b>${escapeHtml(rec.submitter)}</b> ${badge}<time>${escapeHtml(rec.date)}${rec.isEdited ? ', módosítva' : ''}</time></div>
+                    ${actionBtns}
+                </footer>
+            </article>`;
+    }
+
+    $('filterRecType').addEventListener('change', (e) => {
+        $('filterRecCategory').innerHTML =
+            `<option value="all">Összes kategória</option>${recCategoryOptions(e.target.value)}`;
         applyRecFilters();
     });
-}
-
-const filterCatEl = document.getElementById('filterRecCategory');
-if(filterCatEl) filterCatEl.addEventListener('change', applyRecFilters);
-
-const filterMyRecsEl = document.getElementById('filterMyRecs');
-if(filterMyRecsEl) filterMyRecsEl.addEventListener('change', applyRecFilters);
-
-// Tab kattintás figyelése
-document.addEventListener('click', (e) => {
-    const btn = e.target.closest('.nav-item');
-    if (!btn) return;
-    
-    // Ha az Ajánlások tabra kattintunk, MINDIG újratöltjük az adatokat
-    if (btn.dataset.tabContent === 'user-recommendations-content') {
-        // Először töröljük a régit
-        allRecommendationsData = [];
-        // Aztán betöltjük az újat
-        loadRecommendations();
-    }
-});
-// === TÖRLÉSI FUNKCIÓK ===
-// Illeszd be a js.js fájl végére
-
-// 1. SÖR TÖRLÉSE
-window.deleteUserBeer = async function(index) {
-    if (!confirm("Biztosan törölni akarod ezt a sört? Ez a művelet nem visszavonható!")) {
-        return;
-    }
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_BEER', 
-                index: index 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) {
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        
-        showSuccess('Sör sikeresen törölve! 🗑️');
-        loadUserData(); // Újratöltjük a listát
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni a sört.");
-    }
-}
-
-// 2. ITAL TÖRLÉSE
-window.deleteUserDrink = async function(index) {
-    if (!confirm("Biztosan törölni akarod ezt az italt? Ez a művelet nem visszavonható!")) {
-        return;
-    }
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_DRINK', 
-                index: index 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) {
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        
-        showSuccess('Ital sikeresen törölve! 🗑️');
-        loadUserDrinks(); // Újratöltjük a listát
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az italt.");
-    }
-}
-
-// 3. ÖTLET TÖRLÉSE
-window.deleteUserIdea = async function(index) {
-    if (!confirm("Biztosan törölni akarod ezt az ötletet? Ez a művelet nem visszavonható!")) {
-        return;
-    }
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_IDEA', 
-                index: index 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) {
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        
-        showSuccess('Ötlet sikeresen törölve! 🗑️');
-        loadUserIdeas(); // Újratöltjük a listát
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az ötletet.");
-    }
-}
-
-// 4. AJÁNLÁS TÖRLÉSE
-window.deleteUserRecommendation = async function(originalIndex) {
-    if (!confirm("Biztosan törölni akarod ezt az ajánlást? Ez a művelet nem visszavonható!")) {
-        return;
-    }
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_RECOMMENDATION', 
-                originalIndex: originalIndex 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) {
-            throw new Error(result.error || 'Szerverhiba');
-        }
-        
-        showSuccess('Ajánlás sikeresen törölve! 🗑️');
-        loadRecommendations(); // Újratöltjük a listát
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az ajánlást.");
-    }
-}
-    // === TÖRLÉS MODALOK - JavaScript Logika ===
-// Illeszd be a js.js fájl végére (a deleteUserBeer, deleteUserDrink stb. függvények HELYETT)
-
-// === GLOBÁLIS VÁLTOZÓK A TÖRLÉSHEZ ===
-let deletePendingIndex = null;
-let deletePendingData = null;
-
-// =========================================
-// === 1. SÖR TÖRLÉS ===
-// =========================================
-
-window.deleteUserBeer = function(index) {
-    // Modal megnyitása
-    const modal = document.getElementById('deleteBeerModal');
-    const input = document.getElementById('deleteBeerConfirmInput');
-    const btn = document.getElementById('finalDeleteBeerBtn');
-    
-    // Adatok betöltése
-    const beer = currentUserBeers[index];
-    if (!beer) return;
-    
-    deletePendingIndex = index;
-    
-    // Részletek megjelenítése
-    document.getElementById('deleteBeerName').textContent = beer.beerName;
-    document.getElementById('deleteBeerDetails').textContent = 
-        `${beer.type} • ${beer.location} • Átlag: ${beer.avg}`;
-    
-    // Reset
-    input.value = '';
-    btn.disabled = true;
-    btn.style.opacity = '0.5';
-    
-    modal.classList.add('active');
-    
-    // Input figyelés
-    input.oninput = function() {
-        if (this.value === 'TÖRLÉS') {
-            btn.disabled = false;
-            btn.style.opacity = '1';
-        } else {
-            btn.disabled = true;
-            btn.style.opacity = '0.5';
-        }
-    }
-}
-
-window.closeDeleteBeerModal = function() {
-    document.getElementById('deleteBeerModal').classList.remove('active');
-    deletePendingIndex = null;
-}
-
-window.confirmDeleteBeer = async function() {
-    const btn = document.getElementById('finalDeleteBeerBtn');
-    const input = document.getElementById('deleteBeerConfirmInput');
-    
-    if (input.value !== 'TÖRLÉS') return;
-    
-    btn.innerText = "Törlés folyamatban...";
-    btn.disabled = true;
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_BEER', 
-                index: deletePendingIndex 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Sör sikeresen törölve! 🗑️');
-        closeDeleteBeerModal();
-        loadUserData(); // Újratöltés
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni a sört.");
-        btn.innerText = "Sör Törlése 🗑️";
-        btn.disabled = false;
-    }
-}
-
-// =========================================
-// === 2. ITAL TÖRLÉS ===
-// =========================================
-
-window.deleteUserDrink = function(index) {
-    const modal = document.getElementById('deleteDrinkModal');
-    const input = document.getElementById('deleteDrinkConfirmInput');
-    const btn = document.getElementById('finalDeleteDrinkBtn');
-    
-    const drink = currentUserDrinks[index];
-    if (!drink) return;
-    
-    deletePendingIndex = index;
-    
-    document.getElementById('deleteDrinkName').textContent = drink.drinkName;
-    document.getElementById('deleteDrinkDetails').textContent = 
-        `${drink.category} • ${drink.location} • Átlag: ${drink.avg}`;
-    
-    input.value = '';
-    btn.disabled = true;
-    btn.style.opacity = '0.5';
-    
-    modal.classList.add('active');
-    
-    input.oninput = function() {
-        if (this.value === 'TÖRLÉS') {
-            btn.disabled = false;
-            btn.style.opacity = '1';
-        } else {
-            btn.disabled = true;
-            btn.style.opacity = '0.5';
-        }
-    }
-}
-
-window.closeDeleteDrinkModal = function() {
-    document.getElementById('deleteDrinkModal').classList.remove('active');
-    deletePendingIndex = null;
-}
-
-window.confirmDeleteDrink = async function() {
-    const btn = document.getElementById('finalDeleteDrinkBtn');
-    const input = document.getElementById('deleteDrinkConfirmInput');
-    
-    if (input.value !== 'TÖRLÉS') return;
-    
-    btn.innerText = "Törlés folyamatban...";
-    btn.disabled = true;
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_DRINK', 
-                index: deletePendingIndex 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Ital sikeresen törölve! 🗑️');
-        closeDeleteDrinkModal();
-        loadUserDrinks();
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az italt.");
-        btn.innerText = "Ital Törlése 🗑️";
-        btn.disabled = false;
-    }
-}
-
-// =========================================
-// === 3. ÖTLET TÖRLÉS ===
-// =========================================
-
-window.deleteUserIdea = function(index) {
-    const modal = document.getElementById('deleteIdeaModal');
-    const input = document.getElementById('deleteIdeaConfirmInput');
-    const btn = document.getElementById('finalDeleteIdeaBtn');
-    
-    deletePendingIndex = index;
-    
-    // Az ötlet szövegét meg kell keresni az adatok között
-    // Ez a loadUserIdeas függvénytől függ, hogyan tárolja
-    const ideaText = document.querySelectorAll('.pending-idea-card h4')[index]?.textContent || 'Ötlet';
-    
-    document.getElementById('deleteIdeaText').textContent = `"${ideaText}"`;
-    
-    input.value = '';
-    btn.disabled = true;
-    btn.style.opacity = '0.5';
-    
-    modal.classList.add('active');
-    
-    input.oninput = function() {
-        if (this.value === 'TÖRLÉS') {
-            btn.disabled = false;
-            btn.style.opacity = '1';
-        } else {
-            btn.disabled = true;
-            btn.style.opacity = '0.5';
-        }
-    }
-}
-
-window.closeDeleteIdeaModal = function() {
-    document.getElementById('deleteIdeaModal').classList.remove('active');
-    deletePendingIndex = null;
-}
-
-window.confirmDeleteIdea = async function() {
-    const btn = document.getElementById('finalDeleteIdeaBtn');
-    const input = document.getElementById('deleteIdeaConfirmInput');
-    
-    if (input.value !== 'TÖRLÉS') return;
-    
-    btn.innerText = "Törlés folyamatban...";
-    btn.disabled = true;
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_IDEA', 
-                index: deletePendingIndex 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Ötlet sikeresen törölve! 🗑️');
-        closeDeleteIdeaModal();
-        loadUserIdeas();
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az ötletet.");
-        btn.innerText = "Ötlet Törlése 🗑️";
-        btn.disabled = false;
-    }
-}
-
-// =========================================
-// === 4. AJÁNLÁS TÖRLÉS ===
-// =========================================
-
-window.deleteUserRecommendation = function(originalIndex) {
-    const modal = document.getElementById('deleteRecModal');
-    const input = document.getElementById('deleteRecConfirmInput');
-    const btn = document.getElementById('finalDeleteRecBtn');
-    
-    deletePendingIndex = originalIndex;
-    
-    // Az ajánlás adatait meg kell keresni
-    const rec = allRecommendationsData.find(r => r.originalIndex === originalIndex);
-    if (!rec) return;
-    
-    document.getElementById('deleteRecName').textContent = rec.itemName;
-    document.getElementById('deleteRecDetails').textContent = 
-        `${rec.type} • ${rec.category}`;
-    document.getElementById('deleteRecDesc').textContent = rec.description;
-    
-    input.value = '';
-    btn.disabled = true;
-    btn.style.opacity = '0.5';
-    
-    modal.classList.add('active');
-    
-    input.oninput = function() {
-        if (this.value === 'TÖRLÉS') {
-            btn.disabled = false;
-            btn.style.opacity = '1';
-        } else {
-            btn.disabled = true;
-            btn.style.opacity = '0.5';
-        }
-    }
-}
-
-window.closeDeleteRecModal = function() {
-    document.getElementById('deleteRecModal').classList.remove('active');
-    deletePendingIndex = null;
-}
-
-window.confirmDeleteRec = async function() {
-    const btn = document.getElementById('finalDeleteRecBtn');
-    const input = document.getElementById('deleteRecConfirmInput');
-    
-    if (input.value !== 'TÖRLÉS') return;
-    
-    btn.innerText = "Törlés folyamatban...";
-    btn.disabled = true;
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}` 
-            },
-            body: JSON.stringify({ 
-                action: 'DELETE_USER_RECOMMENDATION', 
-                originalIndex: deletePendingIndex 
-            })
-        });
-        
-        const result = await response.json();
-        
-        if (!response.ok) throw new Error(result.error || 'Szerverhiba');
-        
-        showSuccess('Ajánlás sikeresen törölve! 🗑️');
-        closeDeleteRecModal();
-        loadRecommendations();
-        
-    } catch (error) {
-        console.error("Törlési hiba:", error);
-        showError(error.message || "Nem sikerült törölni az ajánlást.");
-        btn.innerText = "Ajánlás Törlése 🗑️";
-        btn.disabled = false;
-    }
-}
-    // === TELJES ADAT MEGTEKINTÉS FUNKCIÓK ===
-// ILLESZD BE A JS.JS FÁJL VÉGÉRE
-
-// === 1. SÖR TELJES ADATAI ===
-window.openViewBeerModal = function(index) {
-    const beer = currentUserBeers[index];
-    if (!beer) return;
-
-    const modal = document.getElementById('viewBeerModal');
-    
-    // Biztonságos szöveg beállítás
-    setSafeText('viewBeerName', beer.beerName);
-    setSafeText('viewBeerType', beer.type || 'N/A');
-    setSafeText('viewBeerLocation', beer.location || '-');
-    setSafeText('viewBeerPercentage', beer.beerPercentage ? `${beer.beerPercentage}%` : '-');
-    
-    const formattedDate = beer.date ? new Date(beer.date).toLocaleDateString('hu-HU') : '-';
-    setSafeText('viewBeerDate', formattedDate);
-    
-    setSafeText('viewBeerLook', beer.look || 0);
-    setSafeText('viewBeerSmell', beer.smell || 0);
-    setSafeText('viewBeerTaste', beer.taste || 0);
-    setSafeText('viewBeerTotal', beer.totalScore || 0);
-    
-    const avgValue = parseFloat(beer.avg.toString().replace(',', '.')) || 0;
-    setSafeText('viewBeerAvg', avgValue.toFixed(2));
-    
-    // Jegyzetek - sortörések megengedése
-    const notesSection = document.getElementById('viewBeerNotesSection');
-    const notesBox = document.getElementById('viewBeerNotes');
-    
-    if (beer.notes && beer.notes.trim() !== '') {
-        setSafeText('viewBeerNotes', beer.notes, true); // ✅ allowLineBreaks = true
-        notesSection.style.display = 'block';
-    } else {
-        notesSection.style.display = 'none';
-    }
-    
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-}
-    
-window.closeViewBeerModal = function() {
-    const modal = document.getElementById('viewBeerModal');
-    modal.classList.remove('active');
-    document.body.style.overflow = 'auto';
-}
-
-// === 2. ITAL TELJES ADATAI ===
-window.openViewDrinkModal = function(index) {
-    const drink = currentUserDrinks[index];
-    if (!drink) return;
-
-    const modal = document.getElementById('viewDrinkModal');
-    
-    setSafeText('viewDrinkName', drink.drinkName);
-    setSafeText('viewDrinkCategory', drink.category || 'N/A');
-    setSafeText('viewDrinkType', drink.type || 'N/A');
-    setSafeText('viewDrinkLocation', drink.location || '-');
-    setSafeText('viewDrinkPercentage', drink.drinkPercentage ? `${drink.drinkPercentage}%` : '-');
-    
-    const formattedDate = drink.date ? new Date(drink.date).toLocaleDateString('hu-HU') : '-';
-    setSafeText('viewDrinkDate', formattedDate);
-    
-    setSafeText('viewDrinkLook', drink.look || 0);
-    setSafeText('viewDrinkSmell', drink.smell || 0);
-    setSafeText('viewDrinkTaste', drink.taste || 0);
-    setSafeText('viewDrinkTotal', drink.totalScore || 0);
-    
-    const avgValue = parseFloat(drink.avg.toString().replace(',', '.')) || 0;
-    setSafeText('viewDrinkAvg', avgValue.toFixed(2));
-    
-    const notesSection = document.getElementById('viewDrinkNotesSection');
-    const notesBox = document.getElementById('viewDrinkNotes');
-    
-    if (drink.notes && drink.notes.trim() !== '') {
-        setSafeText('viewDrinkNotes', drink.notes, true);
-        notesSection.style.display = 'block';
-    } else {
-        notesSection.style.display = 'none';
-    }
-    
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-}
-
-window.closeViewDrinkModal = function() {
-    const modal = document.getElementById('viewDrinkModal');
-    modal.classList.remove('active');
-    document.body.style.overflow = 'auto';
-}
-
-function renderUserBeers(beers) {
-    userBeerTableBody.innerHTML = '';
-    if (!beers || beers.length === 0) {
-        userBeerTableBody.innerHTML = `<tr><td colspan="10" class="no-results">Még nem értékeltél egy sört sem (vagy nincs találat).</td></tr>`;
-        return;
-    }
-
-    // --- LIMIT ALKALMAZÁSA ---
-    const limitSetting = localStorage.getItem('preferredListLimit') || '50';
-    let beersToRender = beers;
-
-    if (limitSetting !== 'all') {
-        const limit = parseInt(limitSetting);
-        beersToRender = beers.slice(0, limit);
-    }
-    // -------------------------
-    
-    beersToRender.forEach((beer) => {
-        const safeIndex = (beer.originalIndex !== undefined) ? beer.originalIndex : currentUserBeers.indexOf(beer);
-        const formattedDate = beer.date ? new Date(beer.date).toLocaleDateString('hu-HU') : 'N/A';
-        const formattedAvg = beer.avg ? parseFloat(beer.avg.toString().replace(',', '.')).toFixed(2) : '0.00';
-        
-        const row = `
-            <tr>
-                <td data-label="Dátum">${formattedDate}</td>
-                <td data-label="Sör neve" class="mobile-card-title">${escapeHtml(beer.beerName)}</td>
-                <td data-label="Főzési hely">${escapeHtml(beer.location)}</td>
-                <td data-label="Alkohol %">${beer.beerPercentage || 0}%</td>
-                <td data-label="Külalak">${beer.look || 0}</td>
-                <td data-label="Illat">${beer.smell || 0}</td>
-                <td data-label="Íz">${beer.taste || 0}</td>
-                <td data-label="Összpontszám">${beer.totalScore || 0}</td>
-                <td data-label="Átlag" class="average-cell">${formattedAvg}</td>
-                <td data-label="Művelet" class="action-buttons-cell">
-                    <button class="view-btn" onclick="openViewBeerModal(${safeIndex})" title="Teljes adat">👁️</button>
-                    <button class="edit-btn" onclick="openEditBeerModal(${safeIndex})">✏️</button>
-                    <button class="delete-btn-mini" onclick="deleteUserBeer(${safeIndex})">🗑️</button>
-                </td>
-            </tr>
-        `;
-        userBeerTableBody.insertAdjacentHTML('beforeend', row);
-    });
-
-    // Jelzés, ha több adat van, mint a limit
-    if (limitSetting !== 'all' && beers.length > parseInt(limitSetting)) {
-        const remaining = beers.length - parseInt(limitSetting);
-        const infoRow = `<tr><td colspan="10" style="text-align:center; color:#aaa; padding:15px; font-style:italic;">...és még ${remaining} db sör. (Növeld a limitet a beállításokban az összes megtekintéséhez)</td></tr>`;
-        userBeerTableBody.insertAdjacentHTML('beforeend', infoRow);
-    }
-}
-
-function renderUserDrinks(drinks) {
-    userDrinkTableBody.innerHTML = '';
-    if (!drinks || drinks.length === 0) {
-        userDrinkTableBody.innerHTML = `<tr><td colspan="12" class="no-results">Még nem értékeltél egy italt sem.</td></tr>`;
-        return;
-    }
-    
-    // --- LIMIT ALKALMAZÁSA ---
-    const limitSetting = localStorage.getItem('preferredListLimit') || '50';
-    let drinksToRender = drinks;
-
-    if (limitSetting !== 'all') {
-        const limit = parseInt(limitSetting);
-        drinksToRender = drinks.slice(0, limit);
-    }
-    // -------------------------
-
-    drinksToRender.forEach((drink) => {
-        const safeIndex = (drink.originalIndex !== undefined) ? drink.originalIndex : currentUserDrinks.indexOf(drink);
-        const formattedDate = drink.date ? new Date(drink.date).toLocaleDateString('hu-HU') : 'N/A';
-        const scoreSum = (parseFloat(drink.look) || 0) + (parseFloat(drink.smell) || 0) + (parseFloat(drink.taste) || 0);
-        const calculatedAvg = scoreSum / 3;
-        const formattedAvg = calculatedAvg.toFixed(2);
-        
-        const row = `
-            <tr>
-                <td data-label="Dátum">${formattedDate}</td>
-                <td data-label="Ital neve" class="mobile-card-title">${escapeHtml(drink.drinkName)}</td>
-                <td data-label="Kategória">${escapeHtml(drink.category)}</td>
-                <td data-label="Típus">${escapeHtml(drink.type)}</td>
-                <td data-label="Hely">${escapeHtml(drink.location)}</td>
-                <td data-label="Alkohol %">${drink.drinkPercentage || '-'}${drink.drinkPercentage ? '%' : ''}</td>
-                <td data-label="Külalak">${drink.look || 0}</td>
-                <td data-label="Illat">${drink.smell || 0}</td>
-                <td data-label="Íz">${drink.taste || 0}</td>
-                <td data-label="Összpontszám">${drink.totalScore || 0}</td>
-                <td data-label="Átlag" class="average-cell">${formattedAvg}</td>
-                <td data-label="Művelet" class="action-buttons-cell">
-                    <button class="view-btn" onclick="openViewDrinkModal(${safeIndex})" title="Teljes adat">👁️</button>
-                    <button class="edit-btn" onclick="openEditDrinkModal(${safeIndex})">✏️</button>
-                    <button class="delete-btn-mini" onclick="deleteUserDrink(${safeIndex})">🗑️</button>
-                </td>
-            </tr>
-        `;
-        userDrinkTableBody.insertAdjacentHTML('beforeend', row);
-    });
-
-    // Jelzés, ha több adat van, mint a limit
-    if (limitSetting !== 'all' && drinks.length > parseInt(limitSetting)) {
-        const remaining = drinks.length - parseInt(limitSetting);
-        const infoRow = `<tr><td colspan="12" style="text-align:center; color:#aaa; padding:15px; font-style:italic;">...és még ${remaining} db ital. (Növeld a limitet a beállításokban)</td></tr>`;
-        userDrinkTableBody.insertAdjacentHTML('beforeend', infoRow);
-    }
-}
-    // === TÁBLÁZAT RENDEZÉS (SORTING) FUNKCIÓ ===
-
-let currentSort = {
-    beer: { column: null, direction: null, dataType: null },
-    drink: { column: null, direction: null, dataType: null }
-};
-
-// Rendezés inicializálása
-function initTableSorting() {
-    // Sörös táblázat fejlécek
-    const beerHeaders = document.querySelectorAll('#user-beers-content .sortable');
-    beerHeaders.forEach(header => {
-        header.addEventListener('click', () => {
-            const column = header.dataset.sort;
-            const type = header.dataset.type;
-            sortTable('beer', column, type, header);
-        });
-    });
-
-    // Italos táblázat fejlécek
-    const drinkHeaders = document.querySelectorAll('#user-drinks-content .sortable');
-    drinkHeaders.forEach(header => {
-        header.addEventListener('click', () => {
-            const column = header.dataset.sort;
-            const type = header.dataset.type;
-            sortTable('drink', column, type, header);
-        });
-    });
-}
-
-// Rendezési logika
-function sortTable(tableType, column, dataType, headerElement) {
-    const currentState = currentSort[tableType];
-    
-    // Irány meghatározása: null -> asc -> desc -> null
-    let newDirection;
-    if (currentState.column !== column) {
-        newDirection = 'asc'; // Új oszlop, növekvő
-    } else if (currentState.direction === null || currentState.direction === 'desc') {
-        newDirection = 'asc';
-    } else {
-        newDirection = 'desc';
-    }
-    
-    // ÚJ RÉSZ: Elmentjük a dataType-ot is, hogy újratöltésnél tudjuk használni!
-    currentSort[tableType] = { column, direction: newDirection, dataType: dataType };
-
-    // Vizuális frissítés (nyilak)
-    updateSortArrows(tableType, headerElement, newDirection);
-
-    // Adatok rendezése
-    if (tableType === 'beer') {
-        sortAndRenderBeers(column, dataType, newDirection);
-    } else {
-        sortAndRenderDrinks(column, dataType, newDirection);
-    }
-}
-
-// Vizuális nyilak frissítése
-function updateSortArrows(tableType, activeHeader, direction) {
-    // Összes nyíl törlése az adott táblázatból
-    const container = tableType === 'beer' 
-        ? document.querySelector('#user-beers-content') 
-        : document.querySelector('#user-drinks-content');
-    
-    if (!container) return;
-    
-    container.querySelectorAll('.sortable').forEach(header => {
-        header.classList.remove('sort-asc', 'sort-desc');
-    });
-    
-    // Aktív oszlop jelölése
-    if (direction === 'asc') {
-        activeHeader.classList.add('sort-asc');
-    } else {
-        activeHeader.classList.add('sort-desc');
-    }
-}
-
-// SÖRÖK rendezése és kirajzolása
-function sortAndRenderBeers(column, dataType, direction) {
-    if (!currentUserBeers || currentUserBeers.length === 0) return;
-    
-    const sorted = [...currentUserBeers].sort((a, b) => {
-        let valA = a[column];
-        let valB = b[column];
-        
-        // Típus szerinti összehasonlítás
-        if (dataType === 'number') {
-            valA = parseFloat(valA) || 0;
-            valB = parseFloat(valB) || 0;
-        } else if (dataType === 'date') {
-            valA = new Date(valA || '1970-01-01').getTime();
-            valB = new Date(valB || '1970-01-01').getTime();
-        } else {
-            valA = (valA || '').toString().toLowerCase();
-            valB = (valB || '').toString().toLowerCase();
-        }
-        
-        if (valA < valB) return direction === 'asc' ? -1 : 1;
-        if (valA > valB) return direction === 'asc' ? 1 : -1;
-        return 0;
-    });
-    
-    renderUserBeers(sorted);
-}
-
-// ITALOK rendezése és kirajzolása
-function sortAndRenderDrinks(column, dataType, direction) {
-    if (!currentUserDrinks || currentUserDrinks.length === 0) return;
-    
-    const sorted = [...currentUserDrinks].sort((a, b) => {
-        let valA = a[column];
-        let valB = b[column];
-        
-        // Típus szerinti összehasonlítás
-        if (dataType === 'number') {
-            valA = parseFloat(valA) || 0;
-            valB = parseFloat(valB) || 0;
-        } else if (dataType === 'date') {
-            valA = new Date(valA || '1970-01-01').getTime();
-            valB = new Date(valB || '1970-01-01').getTime();
-        } else {
-            valA = (valA || '').toString().toLowerCase();
-            valB = (valB || '').toString().toLowerCase();
-        }
-        
-        if (valA < valB) return direction === 'asc' ? -1 : 1;
-        if (valA > valB) return direction === 'asc' ? 1 : -1;
-        return 0;
-    });
-    
-    renderUserDrinks(sorted);
-}
-
-// Inicializálás a switchToUserView frissítéséhez
-// Keress rá a meglévő switchToUserView függvényre és add hozzá a végéhez:
-const originalSwitchToUserViewSorting = switchToUserView;
-switchToUserView = function() {
-    originalSwitchToUserViewSorting();
-    setTimeout(initAllUserSearches, 500);
-    
-    // Rendezés inicializálása kis késleltetéssel
-    setTimeout(() => {
-        initTableSorting();
-        initUserSearch();
-    }, 500);
-};
-    window.acceptCookies = function() {
-    localStorage.setItem('cookieConsentSeen', 'true');
-    syncSettingsToCloud();
-    const toast = document.getElementById('cookieToast');
-    if (toast) {
-        toast.style.opacity = '0';
-        setTimeout(() => {
-            toast.style.display = 'none';
-        }, 500); // Ha van transition, várjuk meg
-    }
-}
-    // === FELHASZNÁLÓI ÉLŐKERESÉS FUNKCIÓK ===
-
-function initUserSearch() {
-    // 1. SÖRÖK KERESÉSE
-    const beerInput = document.getElementById('userBeerSearchInput');
-    
-    if (beerInput) {
-        beerInput.addEventListener('input', (e) => {
-            const term = e.target.value.toLowerCase().trim();
-            
-            // Ha üres a kereső, mindent mutatunk
-            if (!term) {
-                renderUserBeers(currentUserBeers);
-                return;
-            }
-
-            // Szűrés (Név, Típus, Hely, Jegyzet alapján)
-            const filtered = currentUserBeers.filter(beer => 
-                (beer.beerName && beer.beerName.toLowerCase().includes(term)) ||
-                (beer.type && beer.type.toLowerCase().includes(term)) ||
-                (beer.location && beer.location.toLowerCase().includes(term)) ||
-                (beer.notes && beer.notes.toLowerCase().includes(term))
-            );
-
-            renderUserBeers(filtered);
-        });
-    }
-
-    // 2. ITALOK KERESÉSE
-    const drinkInput = document.getElementById('userDrinkSearchInput');
-    
-    if (drinkInput) {
-        drinkInput.addEventListener('input', (e) => {
-            const term = e.target.value.toLowerCase().trim();
-            
-            if (!term) {
-                renderUserDrinks(currentUserDrinks);
-                return;
-            }
-
-            const filtered = currentUserDrinks.filter(drink => 
-                (drink.drinkName && drink.drinkName.toLowerCase().includes(term)) ||
-                (drink.category && drink.category.toLowerCase().includes(term)) ||
-                (drink.location && drink.location.toLowerCase().includes(term)) ||
-                (drink.notes && drink.notes.toLowerCase().includes(term))
-            );
-
-            renderUserDrinks(filtered);
-        });
-    }
-}
-    // ======================================================
-// === ÚJ: FELHASZNÁLÓI ÉLŐ KERESÉS (GENERIC) ===
-// ======================================================
-
-function setupUserLiveSearch(config) {
-    const input = document.getElementById(config.inputId);
-    const clearBtn = document.getElementById(config.clearId);
-    const suggestionsBox = document.getElementById(config.suggestionsId);
-    const infoBox = document.getElementById(config.infoId);
-    
-    // Ha valamelyik elem nem létezik (pl. admin nézetben), kilépünk
-    if (!input || !clearBtn || !suggestionsBox || !infoBox) return;
-
-    let selectedIndex = -1;
-
-    // 1. INPUT ESEMÉNY (Gépelés)
-    input.addEventListener('input', () => {
-        const searchTerm = input.value.trim().toLowerCase();
-        
-        // Törlés gomb kezelése
-        clearBtn.style.display = searchTerm ? 'flex' : 'none';
-
-        // Adatok lekérése (dinamikusan, hogy mindig a frisset lássa)
-        const allData = config.getData(); 
-        
-        if (!searchTerm) {
-            suggestionsBox.style.display = 'none';
-            infoBox.textContent = `${allData.length} tétel összesen`;
-            infoBox.style.color = '';
-            // Resetelés az eredeti listára
-            config.renderFunction(allData);
-            return;
-        }
-
-        // Szűrés
-        const filtered = allData.filter(item => {
-            const name = (item[config.nameField] || '').toLowerCase();
-            const type = (item[config.typeField] || '').toLowerCase();
-            const loc = (item.location || '').toLowerCase();
-            const notes = (item.notes || '').toLowerCase();
-            
-            return name.includes(searchTerm) || 
-                   type.includes(searchTerm) || 
-                   loc.includes(searchTerm) || 
-                   notes.includes(searchTerm);
-        });
-
-        // Eredmény info
-        if (filtered.length === 0) {
-            infoBox.textContent = `Nincs találat: "${searchTerm}"`;
-            infoBox.style.color = '#e74c3c';
-        } else {
-            infoBox.textContent = `${filtered.length} találat ${allData.length} tételből`;
-            infoBox.style.color = '#3498db';
-        }
-
-        // Javaslatok generálása (max 5)
-        const suggestions = filtered.slice(0, 5).map(item => ({
-            text: item[config.nameField],
-            type: item[config.typeField]
-        }));
-        
-        renderUserSuggestions(suggestions, suggestionsBox, searchTerm, input, () => {
-             // Ha rákattint egy javaslatra, újra lefuttatjuk a keresést pontosan arra
-             input.dispatchEvent(new Event('input'));
-        });
-
-        // Táblázat frissítése
-        config.renderFunction(filtered);
-    });
-
-    // 2. TÖRLÉS GOMB
-    clearBtn.addEventListener('click', () => {
-        input.value = '';
-        input.focus();
-        input.dispatchEvent(new Event('input')); // Triggereljük a resetet
-    });
-
-    // 3. FÓKUSZ KEZELÉS (Javaslatok elrejtése/megjelenítése)
-    input.addEventListener('focus', () => {
-        if (input.value.trim()) suggestionsBox.style.display = 'block';
-    });
-    
-    // Késleltetett blur, hogy a kattintás érzékelhető legyen
-    input.addEventListener('blur', () => {
-        setTimeout(() => suggestionsBox.style.display = 'none', 200);
-    });
-}
-
-// Segédfüggvény: Javaslatok kirajzolása (User verzió)
-function renderUserSuggestions(list, container, searchTerm, inputElem, onSelect) {
-    if (list.length === 0) {
-        container.style.display = 'none';
-        return;
-    }
-
-    container.innerHTML = list.map((item, index) => `
-        <div class="suggestion-item" data-val="${escapeHtml(item.text)}">
-            <span class="suggestion-icon">🔍</span>
-            <span class="suggestion-text">${highlightSearchTerm(item.text, searchTerm)}</span>
-            <span class="suggestion-type">${escapeHtml(item.type)}</span>
-        </div>
-    `).join('');
-
-    container.style.display = 'block';
-
-    // Kattintás figyelés
-    container.querySelectorAll('.suggestion-item').forEach(el => {
-        el.addEventListener('mousedown', (e) => {
-            e.preventDefault(); // Ne vegye el a fókuszt azonnal
-            inputElem.value = el.dataset.val;
-            container.style.display = 'none';
-            onSelect();
-        });
-    });
-}
-
-// Inicializáló függvény (Ezt hívjuk meg a User nézet betöltésekor)
-function initAllUserSearches() {
-    // SÖR KERESŐ KONFIGURÁCIÓ
-    setupUserLiveSearch({
-        inputId: 'userBeerSearchInput',
-        clearId: 'userBeerClearSearch',
-        suggestionsId: 'userBeerSuggestions',
-        infoId: 'userBeerResultsInfo',
-        getData: () => currentUserBeers, // A globális sör tömb
-        renderFunction: renderUserBeers, // A globális render függvény
-        nameField: 'beerName',
-        typeField: 'type'
-    });
-
-    // ITAL KERESŐ KONFIGURÁCIÓ
-    setupUserLiveSearch({
-        inputId: 'userDrinkSearchInput',
-        clearId: 'userDrinkClearSearch',
-        suggestionsId: 'userDrinkSuggestions',
-        infoId: 'userDrinkResultsInfo',
-        getData: () => currentUserDrinks, // A globális ital tömb
-        renderFunction: renderUserDrinks, // A globális render függvény
-        nameField: 'drinkName',
-        typeField: 'category' // Itt a kategória a fő típus
-    });
-}
-    // === SIDEBAR MAGASSÁG JAVÍTÁS (Windows tálca problémára) ===
-function fixSidebarHeight() {
-    const sidebar = document.querySelector('.dashboard-sidebar');
-    if (!sidebar) return;
-    
-    // --- JAVÍTÁS: Mobilon (768px alatt) NE állítson fix magasságot ---
-    if (window.innerWidth <= 768) {
-        sidebar.style.height = '';      // Töröljük a fix magasságot
-        sidebar.style.maxHeight = '';   // Töröljük a maximumot
-        return;                         // Kilépünk, hogy a CSS érvényesüljön
-    }
-    // ---------------------------------------------------------------
-
-    // Asztali nézetben marad a teljes magasság (Windows tálca fix)
-    const realHeight = window.innerHeight;
-    sidebar.style.height = `${realHeight}px`;
-    sidebar.style.maxHeight = `${realHeight}px`;
-}
-
-// Futtatás betöltéskor és átméretezéskor
-window.addEventListener('load', fixSidebarHeight);
-window.addEventListener('resize', fixSidebarHeight);
-
-// Futtatás akkor is, ha a user view-ra váltunk
-const originalSwitchToUserViewFix = switchToUserView;
-if (typeof switchToUserView === 'function') {
-    switchToUserView = function() {
-        originalSwitchToUserViewFix();
-        setTimeout(fixSidebarHeight, 100);
-    };
-}
-    // === NÉZETVÁLTÁS UTÁNI TEENDŐK ===
-    // Felhasználói nézetbe váltáskor jelezzük a CSS-nek (user-view-active),
-    // és ellenőrizzük, van-e elfogadandó szabályzat-frissítés.
-    const originalSwitchToUserViewPrize = typeof switchToUserView === 'function' ? switchToUserView : function(){};
-
-    switchToUserView = function() {
-        originalSwitchToUserViewPrize();
-        document.body.classList.add('user-view-active');
-        setTimeout(checkPolicyUpdate, 1000);
-    };
-
-    // Kilépéskor eltüntetjük a gombot
-    const originalSwitchToGuestViewPrize = typeof switchToGuestView === 'function' ? switchToGuestView : function(){};
-    
-    switchToGuestView = function() {
-        originalSwitchToGuestViewPrize(); // Lefuttatjuk az eredeti kilépőt
-        document.body.classList.remove('user-view-active');
-    };
-    // ======================================================
-// === SZEMÉLYES STATISZTIKA MODUL (JAVÍTOTT) ===
-// ======================================================
-
-    // Globális változó a chartok tárolására
-    let myStatsCharts = {};
-    
-    // 1. Al-fül váltó logika
-    window.switchStatsSubTab = function(tabName) {
-        // Gombok aktív állapota
-        document.querySelectorAll('.stats-sub-btn').forEach(btn => {
-    btn.classList.remove('active');
-    const labelMap = {
-        overview: 'áttekintés',
-        trends: 'idővonal',
-        radar: 'ízvilág',
-        consumption: 'fogyasztás',
-        fun: 'fun'
-    };
-    if (btn.textContent.toLowerCase().includes(labelMap[tabName] || '')) {
-        btn.classList.add('active');
-    }
-});
-    
-        // Panelek váltása
-        document.querySelectorAll('.stats-sub-pane').forEach(pane => pane.classList.remove('active'));
-        document.getElementById(`stats-sub-${tabName}`).classList.add('active');
-        if (tabName === 'consumption') {
-    setTimeout(() => renderConsumptionStats(), 50);
-        }
-    };
-    
-    // 2. Fő logika: Adatok feldolgozása és kirajzolása
-    function updateMyStatistics() {
-        const scope = document.getElementById('statsScopeFilter')?.value || 'all';
-        
-        // Adatok összefűzése a szűrő alapján
-        let dataset = [];
-        if (scope === 'all') {
-            dataset = [...(currentUserBeers || []), ...(currentUserDrinks || [])];
-        } else if (scope === 'beer') {
-            dataset = [...(currentUserBeers || [])];
-        } else if (scope === 'drink') {
-            dataset = [...(currentUserDrinks || [])];
-        }
-    
-        if (dataset.length === 0) {
-            // Ha nincs adat, nullázzuk a kijelzőket
-            document.getElementById('statTotalCount').textContent = "0";
-            document.getElementById('statTotalAvg').textContent = "0.00";
-            document.getElementById('statAvgAbv').textContent = "0.0%";
-            return;
-        }
-    
-        // --- KPI Számítások ---
-        
-        // 1. Összes db
-        document.getElementById('statTotalCount').textContent = dataset.length;
-    
-        // 2. Átlag pontszám
-        const totalScoreSum = dataset.reduce((sum, item) => sum + (parseFloat(item.avg.toString().replace(',','.')) || 0), 0);
-        const avgScore = (totalScoreSum / dataset.length).toFixed(2);
-        document.getElementById('statTotalAvg').textContent = avgScore;
-    
-        // 3. Átlag Alkohol (szám formátumban is eltároljuk!)
-        const abvList = dataset.map(d => parseFloat(d.beerPercentage || d.drinkPercentage) || 0).filter(p => p > 0);
-        const avgAbvNum = abvList.length ? (abvList.reduce((a,b)=>a+b,0) / abvList.length) : 0;
-        document.getElementById('statAvgAbv').textContent = avgAbvNum.toFixed(1) + "%";
-    
-        // 4. Legerősebb / Leggyengébb
-        const sortedByAbv = [...dataset].sort((a,b) => (parseFloat(b.beerPercentage||b.drinkPercentage)||0) - (parseFloat(a.beerPercentage||a.drinkPercentage)||0));
-        const strongest = sortedByAbv[0];
-        
-        if(strongest) {
-            document.getElementById('statStrongest').textContent = strongest.beerName || strongest.drinkName;
-            document.getElementById('statStrongestVal').textContent = (strongest.beerPercentage || strongest.drinkPercentage) + "%";
-        }
-    
-        // 5. Kedvenc Hely
-        const locations = {};
-        dataset.forEach(d => { if(d.location) locations[d.location] = (locations[d.location]||0)+1; });
-        const topLoc = Object.keys(locations).sort((a,b) => locations[b] - locations[a])[0];
-        document.getElementById('statTopLocation').textContent = topLoc || "-";
-        document.getElementById('statTopLocationCount').textContent = topLoc ? `${locations[topLoc]} db` : "";
-    
-        // 6. Legjobb pontszám
-        const sortedByScore = [...dataset].sort((a,b) => (parseFloat(b.avg.toString().replace(',','.'))||0) - (parseFloat(a.avg.toString().replace(',','.'))||0));
-        if(sortedByScore[0]) {
-            document.getElementById('statHighScoreName').textContent = sortedByScore[0].beerName || sortedByScore[0].drinkName;
-            document.getElementById('statHighScoreVal').textContent = sortedByScore[0].avg;
-        }
-    
-        // 7. Legjobb Külalak/Íz (Radar fülhöz)
-        const bestLook = [...dataset].sort((a,b) => (b.look||0) - (a.look||0))[0];
-        const bestTaste = [...dataset].sort((a,b) => (b.taste||0) - (a.taste||0))[0];
-        if(bestLook) document.getElementById('statBestLook').textContent = `${bestLook.beerName || bestLook.drinkName} (${bestLook.look})`;
-        if(bestTaste) document.getElementById('statBestTaste').textContent = `${bestTaste.beerName || bestTaste.drinkName} (${bestTaste.taste})`;
-    
-        // --- GRAFIKONOK RAJZOLÁSA ---
-        renderMyStatsCharts(dataset, avgAbvNum);
-    }
-    
-    function renderMyStatsCharts(data, avgAbvNum) {
-        // Előző chartok törlése
-        ['statCategoryChart', 'statActivityChart', 'statDayChart', 'statRadarChart'].forEach(id => {
-            if (myStatsCharts[id]) {
-                myStatsCharts[id].destroy();
-            }
-        });
-    
-        // 1. KATEGÓRIA MEGOSZLÁS (Doughnut)
-        const catCounts = {};
-        data.forEach(item => {
-            const label = item.category || item.type || "Egyéb";
-            catCounts[label] = (catCounts[label] || 0) + 1;
-        });
-    
-        // Rendezzük és csak a top 6 + Egyéb
-        const sortedCats = Object.entries(catCounts).sort((a,b) => b[1] - a[1]);
-        const topCats = sortedCats.slice(0, 6);
-        const otherCount = sortedCats.slice(6).reduce((sum, item) => sum + item[1], 0);
-        
-        const catLabels = topCats.map(x => x[0]);
-        const catValues = topCats.map(x => x[1]);
-        if (otherCount > 0) { catLabels.push('Egyéb'); catValues.push(otherCount); }
-    
-        const ctxCat = document.getElementById('statCategoryChart')?.getContext('2d');
-        if (ctxCat) {
-            myStatsCharts['statCategoryChart'] = new Chart(ctxCat, {
-                type: 'doughnut',
-                data: {
-                    labels: catLabels,
-                    datasets: [{
-                        data: catValues,
-                        backgroundColor: ['#ff6384', '#36a2eb', '#ffce56', '#4bc0c0', '#9966ff', '#ff9f40', '#c9cbcf'],
-                        borderWidth: 0
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: {
-                        legend: { position: 'right', labels: { color: '#ccc' } }
-                    }
-                }
-            });
-        }
-    
-        // 2. HAVI AKTIVITÁS (Line Chart)
-        const months = {};
-        data.forEach(item => {
-            if(!item.date) return;
-            const d = new Date(item.date.replace(' ', 'T'));
-            if(isNaN(d.getTime())) return;
-            const key = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2, '0')}`;
-            months[key] = (months[key] || 0) + 1;
-        });
-        
-        const sortedMonths = Object.keys(months).sort();
-        const ctxAct = document.getElementById('statActivityChart')?.getContext('2d');
-        
-        if (ctxAct) {
-            const gradient = ctxAct.createLinearGradient(0, 0, 0, 300);
-            gradient.addColorStop(0, 'rgba(102, 126, 234, 0.5)');
-            gradient.addColorStop(1, 'rgba(102, 126, 234, 0)');
-    
-            myStatsCharts['statActivityChart'] = new Chart(ctxAct, {
-                type: 'line',
-                data: {
-                    labels: sortedMonths,
-                    datasets: [{
-                        label: 'Kóstolások száma',
-                        data: sortedMonths.map(m => months[m]),
-                        borderColor: '#667eea',
-                        backgroundColor: gradient,
-                        fill: true,
-                        tension: 0.4
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.1)' }, ticks: { color: '#ccc' } },
-                        x: { grid: { display: false }, ticks: { color: '#ccc' } }
-                    },
-                    plugins: {
-                        legend: { labels: { color: '#ccc' } }
-                    }
-                }
-            });
-        }
-    
-        // 3. MILYEN NAPOKON? (Bar Chart)
-        const days = ['Vas', 'Hét', 'Kedd', 'Szer', 'Csüt', 'Pén', 'Szom'];
-        const dayCounts = [0,0,0,0,0,0,0];
-        data.forEach(item => {
-            if(!item.date) return;
-            const d = new Date(item.date.replace(' ', 'T'));
-            if(!isNaN(d.getTime())) dayCounts[d.getDay()]++;
-        });
-    
-        // Hétfőtől kezdjük a megjelenítést
-        const displayDays = [...days.slice(1), days[0]];
-        const displayCounts = [...dayCounts.slice(1), dayCounts[0]];
-    
-        const ctxDay = document.getElementById('statDayChart')?.getContext('2d');
-        if (ctxDay) {
-            myStatsCharts['statDayChart'] = new Chart(ctxDay, {
-                type: 'bar',
-                data: {
-                    labels: displayDays,
-                    datasets: [{
-                        label: 'Napok eloszlása',
-                        data: displayCounts,
-                        backgroundColor: 'rgba(255, 215, 0, 0.6)',
-                        borderRadius: 5
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        y: { display: false },
-                        x: { grid: { display: false }, ticks: { color: '#ccc' } }
-                    },
-                    plugins: {
-                        legend: { display: false }
-                    }
-                }
-            });
-        }
-    
-        // 4. RADAR (Ízvilág átlagok)
-        let sumLook = 0, sumSmell = 0, sumTaste = 0;
-        data.forEach(item => {
-            sumLook += (parseFloat(item.look) || 0);
-            sumSmell += (parseFloat(item.smell) || 0);
-            sumTaste += (parseFloat(item.taste) || 0);
-        });
-        const count = data.length || 1;
-    
-        const totalAvgNum = parseFloat(document.getElementById('statTotalAvg')?.textContent) || 0;
-    
-        const ctxRadar = document.getElementById('statRadarChart')?.getContext('2d');
-        if (ctxRadar) {
-            myStatsCharts['statRadarChart'] = new Chart(ctxRadar, {
-                type: 'radar',
-                data: {
-                    labels: ['Külalak 👀', 'Illat 👃', 'Íz 👅', 'Alkohol 😵', 'Összhatás ⭐'],
-                    datasets: [{
-                        label: 'Átlagos Értékeléseid',
-                        data: [
-                            parseFloat((sumLook/count).toFixed(2)), 
-                            parseFloat((sumSmell/count).toFixed(2)), 
-                            parseFloat((sumTaste/count).toFixed(2)), 
-                            (avgAbvNum > 10 ? 10 : parseFloat(avgAbvNum.toFixed(2))),
-                            totalAvgNum
-                        ],
-                        backgroundColor: 'rgba(217, 70, 239, 0.2)',
-                        borderColor: '#d946ef',
-                        pointBackgroundColor: '#fff',
-                        pointRadius: 5,
-                        pointHoverRadius: 7
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    scales: {
-                        r: {
-                            angleLines: { color: 'rgba(255,255,255,0.1)' },
-                            grid: { color: 'rgba(255,255,255,0.1)' },
-                            pointLabels: { color: '#fff', font: { size: 14 } },
-                            ticks: { 
-                                color: '#ccc',
-                                backdropColor: 'transparent'
-                            },
-                            min: 0,
-                            max: 10
-                        }
-                    },
-                    plugins: {
-                        legend: {
-                            labels: { color: '#fff' }
-                        }
-                    }
-                }
-            });
-        }
-    }
-    
-    // 3. Figyeljük a változásokat (Szűrő váltás)
-    document.getElementById('statsScopeFilter')?.addEventListener('change', updateMyStatistics);
-    
-        // 4. Tab váltás figyelése
-        document.querySelectorAll('.nav-item').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            if (btn.dataset.tabContent === 'user-stats-content') {
-                setTimeout(() => {
-                    updateMyStatistics();
-                }, 100);
-            }
-        });
-    });
-
-    function renderConsumptionStats() {
-    const entries = currentConsEntries || [];
-    const consMap = currentConsMap || {};
-
-    // --- KPI ---
-    const totalGlasses = entries.reduce((s, e) => s + e.qty, 0);
-    const totalDl = entries.reduce((s, e) => s + e.totalDl, 0);
-    // Alkohol egység = dl * (abv/100) * 0.789
-    const totalUnits = entries.reduce((s, e) => s + (e.totalDl * (e.abv / 100) * 0.789), 0);
-
-    document.getElementById('statConsGlasses').textContent = totalGlasses;
-    document.getElementById('statConsDl').textContent = totalDl;
-    document.getElementById('statConsUnits').textContent = totalUnits.toFixed(1);
-
-    // Előző chartok törlése
-    ['statConsTopChart', 'statConsTrendChart', 'statConsScatterChart'].forEach(id => {
-        if (myStatsCharts[id]) { myStatsCharts[id].destroy(); delete myStatsCharts[id]; }
-    });
-
-    if (entries.length === 0) return;
-
-    // --- 1. TOP 5 BAR CHART ---
-    const beerTotals = {};
-    Object.entries(consMap).forEach(([beerId, data]) => {
-        const beer = (currentUserBeers || []).find(b => b.id === beerId);
-        const name = beer ? beer.beerName : beerId.split('-')[1] || 'Ismeretlen';
-        beerTotals[name] = (beerTotals[name] || 0) + data.count;
-    });
-    const top5 = Object.entries(beerTotals).sort((a,b) => b[1]-a[1]).slice(0,5);
-
-    const ctxTop = document.getElementById('statConsTopChart')?.getContext('2d');
-    if (ctxTop && top5.length > 0) {
-        myStatsCharts['statConsTopChart'] = new Chart(ctxTop, {
-            type: 'bar',
-            data: {
-                labels: top5.map(x => x[0]),
-                datasets: [{
-                    label: 'Poharak száma',
-                    data: top5.map(x => x[1]),
-                    backgroundColor: ['#00d4aa','#36a2eb','#ffce56','#ff6384','#9966ff'],
-                    borderRadius: 8
-                }]
-            },
-            options: {
-                responsive: true, maintainAspectRatio: false,
-                indexAxis: 'y',
-                scales: {
-                    x: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.07)' }, ticks: { color: '#ccc' } },
-                    y: { grid: { display: false }, ticks: { color: '#ccc' } }
-                },
-                plugins: { legend: { display: false } }
-            }
-        });
-    }
-
-    // --- 2. IDŐ TREND (heti dl összesítő) ---
-    const weekMap = {};
-    entries.forEach(e => {
-        if (!e.date) return;
-        const d = new Date(e.date.replace(' ', 'T'));
-        if (isNaN(d.getTime())) return;
-        // ISO hét: YYYY-Www
-        const jan1 = new Date(d.getFullYear(), 0, 1);
-        const week = Math.ceil(((d - jan1) / 86400000 + jan1.getDay() + 1) / 7);
-        const key = `${d.getFullYear()}-W${String(week).padStart(2,'0')}`;
-        weekMap[key] = (weekMap[key] || 0) + e.totalDl;
-    });
-    const sortedWeeks = Object.keys(weekMap).sort();
-
-    const ctxTrend = document.getElementById('statConsTrendChart')?.getContext('2d');
-    if (ctxTrend && sortedWeeks.length > 0) {
-        const grad = ctxTrend.createLinearGradient(0, 0, 0, 250);
-        grad.addColorStop(0, 'rgba(0,212,170,0.4)');
-        grad.addColorStop(1, 'rgba(0,212,170,0)');
-        myStatsCharts['statConsTrendChart'] = new Chart(ctxTrend, {
-            type: 'line',
-            data: {
-                labels: sortedWeeks,
-                datasets: [{
-                    label: 'dl / hét',
-                    data: sortedWeeks.map(w => weekMap[w]),
-                    borderColor: '#00d4aa',
-                    backgroundColor: grad,
-                    fill: true, tension: 0.4, pointRadius: 4,
-                    pointBackgroundColor: '#00d4aa'
-                }]
-            },
-            options: {
-                responsive: true, maintainAspectRatio: false,
-                scales: {
-                    y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.07)' }, ticks: { color: '#ccc' } },
-                    x: { grid: { display: false }, ticks: { color: '#ccc', maxTicksLimit: 8 } }
-                },
-                plugins: { legend: { labels: { color: '#ccc' } } }
-            }
-        });
-    }
-
-    // --- 3. SCATTER: Értékelés vs Fogyasztás ---
-    const scatterData = Object.entries(consMap).map(([beerId, cons]) => {
-        const beer = (currentUserBeers || []).find(b => b.id === beerId);
-        if (!beer) return null;
-        return {
-            x: parseFloat(beer.avg.toString().replace(',','.')) || 0,
-            y: cons.count,
-            label: beer.beerName
+    $('filterRecCategory').addEventListener('change', applyRecFilters);
+    $('filterMyRecs').addEventListener('change', applyRecFilters);
+
+    // ============================================================
+    // TÖRLÉS MEGERŐSÍTÉSSEL (sör, ital, ötlet, ajánlás)
+    // ============================================================
+
+    // Egy törlő ablak: open(index) megnyitja, close() bezárja, confirm() töröl
+    function createDeleteDialog(
+        name,
+        { action, indexField = 'index', findItem, texts, successText, errorText, reload }
+    ) {
+        const modalId = `delete${name}Modal`;
+        const input = $(`delete${name}ConfirmInput`);
+        const button = $(`finalDelete${name}Btn`);
+        const buttonText = button.textContent;
+        let pendingIndex = null;
+
+        const close = () => {
+            closeModal(modalId);
+            pendingIndex = null;
         };
-    }).filter(Boolean);
-
-    const ctxScatter = document.getElementById('statConsScatterChart')?.getContext('2d');
-    if (ctxScatter && scatterData.length > 0) {
-        myStatsCharts['statConsScatterChart'] = new Chart(ctxScatter, {
-            type: 'scatter',
-            data: {
-                datasets: [{
-                    label: 'Sörök',
-                    data: scatterData,
-                    backgroundColor: 'rgba(255, 215, 0, 0.7)',
-                    pointRadius: 8, pointHoverRadius: 11
-                }]
+        return {
+            open(index) {
+                const item = findItem(index);
+                if (!item) return;
+                pendingIndex = index;
+                Object.entries(texts(item)).forEach(
+                    ([suffix, text]) => ($(`delete${name}${suffix}`).textContent = text)
+                );
+                requireTypedConfirmation(input, button, isDeleteConfirmed);
+                openModal(modalId, false);
             },
-            options: {
-                responsive: true, maintainAspectRatio: false,
-                scales: {
-                    x: { title: { display: true, text: 'Értékelés átlag', color: '#aaa' }, grid: { color: 'rgba(255,255,255,0.07)' }, ticks: { color: '#ccc' } },
-                    y: { title: { display: true, text: 'Poharak száma', color: '#aaa' }, beginAtZero: true, grid: { color: 'rgba(255,255,255,0.07)' }, ticks: { color: '#ccc' } }
-                },
-                plugins: {
-                    tooltip: {
-                        callbacks: {
-                            label: ctx => `${ctx.raw.label}: ${ctx.raw.x} pont, ${ctx.raw.y}x`
-                        }
-                    },
-                    legend: { display: false }
+            close,
+            async confirm() {
+                if (!isDeleteConfirmed(input.value) || pendingIndex === null) return;
+                button.textContent = 'Törlés folyamatban...';
+                button.disabled = true;
+                try {
+                    await api(action, { [indexField]: pendingIndex });
+                    showSuccess(successText);
+                    close();
+                    reload();
+                } catch (error) {
+                    handleApiError(error, errorText);
+                } finally {
+                    button.textContent = buttonText;
+                    button.disabled = false;
                 }
             }
+        };
+    }
+
+    const collectionDeleteDialog = (kind) => {
+        const { nameField, categoryField, getItems, reload } = COLLECTIONS[kind];
+        const isBeer = kind === 'beer';
+        return createDeleteDialog(capitalize(kind), {
+            action: `DELETE_USER_${kind.toUpperCase()}`,
+            findItem: (index) => getItems()[index],
+            texts: (item) => ({
+                Name: item[nameField],
+                Details: `${item[categoryField]}, ${item.location}, átlag: ${formatNumber(item.avg)}`
+            }),
+            successText: `${isBeer ? 'Sör' : 'Ital'} sikeresen törölve!`,
+            errorText: `Nem sikerült törölni ${isBeer ? 'a sört' : 'az italt'}.`,
+            reload
+        });
+    };
+
+    const deleteDialogs = {
+        Beer: collectionDeleteDialog('beer'),
+        Drink: collectionDeleteDialog('drink'),
+        Idea: createDeleteDialog('Idea', {
+            action: 'DELETE_USER_IDEA',
+            findItem: (index) => ownPendingIdeas[index],
+            texts: ({ idea }) => ({ Text: idea }),
+            successText: 'Ötlet sikeresen törölve!',
+            errorText: 'Nem sikerült törölni az ötletet.',
+            reload: loadUserIdeas
+        }),
+        Rec: createDeleteDialog('Rec', {
+            action: 'DELETE_USER_RECOMMENDATION',
+            indexField: 'originalIndex',
+            findItem: (index) => allRecommendationsData.find((rec) => rec.originalIndex === index),
+            texts: (rec) => ({
+                Name: rec.itemName,
+                Details: `${rec.type}, ${rec.category}`,
+                Desc: rec.description
+            }),
+            successText: 'Ajánlás sikeresen törölve!',
+            errorText: 'Nem sikerült törölni az ajánlást.',
+            reload: loadRecommendations
+        })
+    };
+
+    // A HTML gombok ezeken a neveken hívják: closeDeleteBeerModal(), confirmDeleteBeer() stb.
+    Object.entries(deleteDialogs).forEach(([name, dialog]) => {
+        window[`closeDelete${name}Modal`] = dialog.close;
+        window[`confirmDelete${name}`] = dialog.confirm;
+    });
+    window.deleteUserBeer = deleteDialogs.Beer.open;
+    window.deleteUserDrink = deleteDialogs.Drink.open;
+    window.deleteUserIdea = deleteDialogs.Idea.open;
+    window.deleteUserRecommendation = deleteDialogs.Rec.open;
+
+    // ============================================================
+    // MIT IGYAK MA? (RULETT)
+    // ============================================================
+
+    let isSpinning = false;
+    let currentPool = []; // a szűrőknek megfelelő tételek
+
+    const pickerSelects = document.querySelectorAll('.picker-filter-grid select');
+
+    function hideWinnerDetails() {
+        Object.assign($('winnerDetails').style, { opacity: '0', height: '0' });
+    }
+
+    window.openRandomPickerModal = function () {
+        closeFabMenu();
+        $('rouletteGlass').innerHTML = SorUi.glass(0, 'Lager');
+        $('rouletteText').textContent = 'Pörgess egyet!';
+        $('rouletteText').className = 'roulette-text';
+        hideWinnerDetails();
+        $('pickerTypeFilter').value = 'all';
+        $('pickerScoreFilter').value = '0';
+        populatePickerFilters();
+        updateRouletteStats();
+        openModal('randomPickerModal', false);
+    };
+    window.closeRandomPickerModal = function () {
+        if (!isSpinning) closeModal('randomPickerModal');
+    };
+
+    // Sörnél a "type", italnál a "category" a fajta
+    function getPickerItems() {
+        const type = $('pickerTypeFilter').value;
+        const beers = currentUserBeers.map((beer) => ({ ...beer, _source: 'Sör', _cat: beer.type }));
+        const drinks = currentUserDrinks.map((drink) => ({ ...drink, _source: 'Ital', _cat: drink.category }));
+        return [...(type === 'drink' ? [] : beers), ...(type === 'beer' ? [] : drinks)];
+    }
+
+    function populatePickerFilters() {
+        const fillSelect = (select, defaultText, values) => {
+            const previous = select.value;
+            const unique = [...new Set(values.filter(Boolean).map(String))].sort();
+            select.innerHTML =
+                `<option value="all">${defaultText}</option>` +
+                unique.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join('');
+            select.value = unique.includes(previous) ? previous : 'all';
+        };
+        const items = getPickerItems();
+        fillSelect(
+            $('pickerCategoryFilter'),
+            'Bármilyen fajta',
+            items.map((item) => item._cat)
+        );
+        fillSelect(
+            $('pickerLocationFilter'),
+            'Bárhonnan',
+            items.map((item) => item.location)
+        );
+    }
+
+    window.handlePickerTypeChange = function () {
+        $('pickerCategoryFilter').value = 'all'; // a sörfajták italnál nem érvényesek
+        populatePickerFilters();
+        updateRouletteStats();
+    };
+
+    window.updateRouletteStats = function () {
+        const minScore = parseFloat($('pickerScoreFilter').value);
+        const category = $('pickerCategoryFilter').value;
+        const location = $('pickerLocationFilter').value;
+
+        currentPool = getPickerItems().filter(
+            (item) =>
+                toNumber(item.avg) >= minScore &&
+                (category === 'all' || String(item._cat) === category) &&
+                (location === 'all' || String(item.location) === location)
+        );
+
+        const hasItems = currentPool.length > 0;
+        const spinBtn = $('spinBtn');
+        $('poolCountDisplay').textContent = `${currentPool.length} db`;
+        $('poolAvgDisplay').textContent = hasItems ? formatNumber(averageOf(currentPool), 2) : '0,0';
+        spinBtn.disabled = !hasItems;
+        spinBtn.textContent = hasItems ? 'Pörgetés' : 'Nincs ilyen italod';
+    };
+
+    window.startRoulette = function () {
+        if (isSpinning || currentPool.length === 0) return;
+        isSpinning = true;
+        $('spinBtn').disabled = true;
+        $('spinBtn').textContent = 'Pörög...';
+        pickerSelects.forEach((select) => (select.disabled = true));
+        $('rouletteText').className = 'roulette-text blur';
+        hideWinnerDetails();
+
+        let spinsLeft = 30 + Math.floor(Math.random() * 10);
+        let delay = 50;
+        const spin = () => {
+            const item = currentPool[Math.floor(Math.random() * currentPool.length)];
+            $('rouletteText').textContent = itemName(item);
+            $('rouletteGlass').innerHTML = SorUi.glass(item.avg, SorUi.lookOf(item));
+            if (--spinsLeft <= 0) return showWinner(item);
+            // A végéhez közeledve egyre jobban lassul
+            if (spinsLeft < 5) delay += 100;
+            else if (spinsLeft < 10) delay += 40;
+            else if (spinsLeft < 20) delay += 10;
+            setTimeout(spin, delay);
+        };
+        spin();
+    };
+
+    function showWinner(item) {
+        $('rouletteText').className = 'roulette-text winner';
+        $('winnerType').textContent = [item._source, item._cat].filter(Boolean).join(', ');
+        $('winnerScore').textContent = `${formatNumber(item.avg, 1)} pont`;
+        $('winnerLoc').textContent = item.location || 'Ismeretlen hely';
+        Object.assign($('winnerDetails').style, { opacity: '1', height: 'auto' });
+        const { left, top, width } = $('rouletteGlass').getBoundingClientRect();
+        SorUi.burst({ x: left + width / 2, y: top + 60, fruit: SorUi.LOOKS[SorUi.lookOf(item)].fruit });
+
+        isSpinning = false;
+        $('spinBtn').disabled = false;
+        $('spinBtn').textContent = 'Újra pörgetem';
+        pickerSelects.forEach((select) => (select.disabled = false));
+    }
+
+    // ============================================================
+    // FOGYASZTÁSI NAPLÓ
+    // ============================================================
+
+    let consSelectedBeer = null;
+    let consQty = 1;
+
+    async function loadConsBeerList() {
+        await loadConsumptionData();
+        $('consBeerList').innerHTML =
+            currentUserBeers
+                .map((beer) => {
+                    const abv = formatNumber(beer.beerPercentage || 0);
+                    return `
+                <button type="button" class="cons-row" data-id="${escapeHtml(beer.id)}">
+                    ${SorUi.glass(beer.avg, SorUi.lookOf(beer), { still: true })}
+                    <span>
+                        <span class="cons-name">${escapeHtml(beer.beerName)}</span><br>
+                        <span class="cons-meta">${escapeHtml(beer.type)}, ${escapeHtml(abv)}%, ${formatNumber(beer.avg, 1)} pont</span>
+                    </span>
+                    <span class="cons-stats"><span class="cons-count"></span><br><span class="cons-dl"></span></span>
+                </button>`;
+                })
+                .join('') || '<p class="empty">Még nincsenek értékelt söreid.</p>';
+        updateConsRows();
+        renderConsToday();
+        filterConsList();
+    }
+
+    // Mai összesítő a naplóbejegyzésekből (a szerver UTC időt tárol)
+    function renderConsToday() {
+        const today = new Date().toDateString();
+        const entries = currentConsEntries.filter(
+            ({ date }) => new Date(`${String(date).replace(' ', 'T')}Z`).toDateString() === today
+        );
+        $('consTodayGlasses').textContent = sumBy(entries, (entry) => entry.qty);
+        $('consTodayDl').textContent = sumBy(entries, (entry) => entry.totalDl);
+        $('consTodayUnits').textContent = formatNumber(sumBy(entries, alcoholUnits), 1);
+
+        // Polc a mai poharakkal; nagyon sok pohárnál csak az utolsó 24 látszik
+        const looks = entries.flatMap(({ beerId, beerName, qty }) => {
+            const beer = currentUserBeers.find(({ id }) => id === beerId) || { beerName: beerName || '' };
+            return Array(Number(qty) || 0).fill(SorUi.lookOf(beer));
+        });
+        $('consShelf').innerHTML =
+            looks
+                .slice(-24)
+                .map((look) => SorUi.glass(9, look, { still: true }))
+                .join('') || '<p>Ma még üres a polc.</p>';
+    }
+
+    const getConsRows = () => $('consBeerList').querySelectorAll('.cons-row');
+
+    // Hány pohár és hány dl ment le az egyes sörökből
+    function updateConsRows() {
+        getConsRows().forEach((row) => {
+            const { count, totalDl } = currentConsMap[row.dataset.id] || { count: 0, totalDl: 0 };
+            row.querySelector('.cons-count').textContent = count ? `${count} pohár` : '';
+            row.querySelector('.cons-dl').textContent = totalDl > 0 ? `${totalDl} dl` : '';
+            row.classList.toggle('selected', row.dataset.id === String(consSelectedBeer?.id));
         });
     }
-}
-    // === NÉZET VÁLASZTÓ LOGIKA (TABLE VS CARDS) ===
 
-function initViewModeSelector() {
-    const selector = document.getElementById('viewModeSelector');
-    if (!selector) return;
-
-    // 1. Mentett beállítás betöltése
-    const userData = JSON.parse(localStorage.getItem('userData'));
-    let savedMode = 'auto';
-    
-    // Először megnézzük a localStorage-ban (ha csak eszközszintű beállítás)
-    if (localStorage.getItem('preferredViewMode')) {
-        savedMode = localStorage.getItem('preferredViewMode');
-    }
-    // Opcionális: Ha mentenéd a felhőbe is a userData-ba, akkor onnan is kiolvashatod
-    
-    // UI beállítása
-    selector.value = savedMode;
-    applyViewMode(savedMode);
-
-    // 2. Változás figyelése
-    selector.addEventListener('change', (e) => {
-        const newMode = e.target.value;
-        localStorage.setItem('preferredViewMode', newMode);
-        syncSettingsToCloud();
-        applyViewMode(newMode);
-        showSuccess(`Nézet átállítva: ${e.target.options[e.target.selectedIndex].text}`);
+    $('consBeerList').addEventListener('click', (e) => {
+        const row = e.target.closest('.cons-row');
+        if (!row) return;
+        consSelectedBeer = currentUserBeers.find((beer) => String(beer.id) === row.dataset.id);
+        getConsRows().forEach((r) => r.classList.toggle('selected', r === row));
+        $('consSelName').textContent = consSelectedBeer.beerName;
+        $('consSelectedPanel').style.display = 'block';
+        consUpdateTotal();
+        $('consSelName').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
-}
 
-    // === LISTA LIMIT LOGIKA ===
+    const getGlassSize = () => parseInt($('consVolSelect').value, 10);
 
-function initListLimitSelector() {
-    const selector = document.getElementById('listLimitSelector');
-    if (!selector) return;
+    function setConsQty(quantity) {
+        consQty = Math.max(1, Math.min(10, quantity));
+        $('consQtyVal').textContent = consQty;
+        consUpdateTotal();
+    }
+    window.consChangeQty = (change) => setConsQty(consQty + change);
+    window.consUpdateTotal = () => ($('consTotalVol').textContent = `= ${getGlassSize() * consQty} dl`);
 
-    // 1. Mentett beállítás betöltése (alapértelmezett: 50)
-    const savedLimit = localStorage.getItem('preferredListLimit') || '50';
-    selector.value = savedLimit;
+    window.consLogEntry = async function () {
+        if (!consSelectedBeer) return;
+        const button = document.querySelector('#consSelectedPanel .auth-btn');
+        const { id, beerName, beerPercentage } = consSelectedBeer;
+        const qty = consQty;
+        const dlPerGlass = getGlassSize();
+        const totalDl = dlPerGlass * qty;
 
-    // 2. Változás figyelése
-    selector.addEventListener('change', (e) => {
-        const newLimit = e.target.value;
-        localStorage.setItem('preferredListLimit', newLimit);
-        syncSettingsToCloud();
-        
-        // Listák azonnali újrarajzolása az új limittel
-        // (A globális tömbökből dolgozunk: currentUserBeers, currentUserDrinks)
-        if (typeof renderUserBeers === 'function') renderUserBeers(currentUserBeers);
-        if (typeof renderUserDrinks === 'function') renderUserDrinks(currentUserDrinks);
-        
-        showSuccess(`Limit frissítve: ${e.target.options[e.target.selectedIndex].text}`);
+        setLoading(button, true);
+        try {
+            const entry = { beerName, beerId: id, qty, dlPerGlass, totalDl, abv: toNumber(beerPercentage) };
+            await api('ADD_CONSUMPTION', entry);
+
+            // A helyi napló is frissül, így a statisztika újratöltés nélkül pontos
+            currentConsEntries.push({ ...entry, date: new Date().toISOString().replace('T', ' ').slice(0, 19) });
+            renderConsToday();
+
+            const previous = currentConsMap[id] || { count: 0, totalDl: 0 };
+            currentConsMap[id] = { count: previous.count + qty, totalDl: previous.totalDl + totalDl };
+            updateConsRows();
+            setConsQty(1);
+            showSuccess('Fogyasztás rögzítve!');
+        } catch (error) {
+            console.error('Hiba a fogyasztás rögzítésekor:', error);
+            showError('Hiba a rögzítésnél, próbáld újra.');
+        } finally {
+            setLoading(button, false);
+        }
+    };
+
+    window.filterConsList = function () {
+        const term = $('consSearchInput').value.toLowerCase();
+        getConsRows().forEach((row) => {
+            const matches = row.querySelector('.cons-name').textContent.toLowerCase().includes(term);
+            row.style.display = matches ? '' : 'none';
+        });
+    };
+
+    // ============================================================
+    // BEÁLLÍTÁSOK
+    // ============================================================
+
+    const cursorToggles = [$('userCursorToggle'), $('adminCursorToggle')];
+
+    // A kurzor beállítása felhasználónként tárolódik; vendégként nincs kulcs
+    function getCursorPrefKey() {
+        if (adminView.style.display === 'block') return 'cursor_pref_admin_user';
+        const userData = getUserData();
+        return userData && userView.style.display === 'block' ? `cursor_pref_${userData.email}` : null;
+    }
+
+    function applyCursorPreference() {
+        const key = getCursorPrefKey();
+        if (!key) return;
+        const isActive = localStorage.getItem(key) !== 'false'; // alapértelmezés: bekapcsolva
+        document.body.classList.toggle('custom-cursor-active', isActive);
+        cursorToggles.forEach((toggle) => (toggle.checked = isActive));
+    }
+
+    cursorToggles.forEach((toggle) => {
+        toggle.addEventListener('change', () => {
+            const key = getCursorPrefKey();
+            if (!key) return;
+            localStorage.setItem(key, toggle.checked);
+            applyCursorPreference();
+            syncSettingsToCloud();
+            showSuccess(toggle.checked ? 'Sör kurzor bekapcsolva!' : 'Sör kurzor kikapcsolva.');
+        });
     });
-}
 
-function applyViewMode(mode) {
-    // Töröljük az összes force osztályt
-    document.body.classList.remove('force-card-view', 'force-table-view');
-
-    if (mode === 'cards') {
-        // Mindig kártya
-        document.body.classList.add('force-card-view');
-    } else if (mode === 'table') {
-        // Mindig táblázat (mobilon is)
-        document.body.classList.add('force-table-view');
-    }
-}
-    // ======================================================
-// === IMPORT / EXPORT FUNKCIÓK ===
-// ======================================================
-
-// 1. ADATOK EXPORTÁLÁSA (LETÖLTÉS) - JAVÍTOTT VERZIÓ
-function exportUserData(format = 'json') {
-    // Ellenőrizzük, hogy vannak-e betöltve adatok
-    if ((!currentUserBeers || currentUserBeers.length === 0) && (!currentUserDrinks || currentUserDrinks.length === 0)) {
-        showError("Nincs mit exportálni! Először tölts fel adatokat.");
-        return;
+    function updateSettingsUI() {
+        applyCursorPreference();
+        const userData = getUserData();
+        if (!userData) return;
+        user2FAToggle.checked = userData.has2FA === true;
+        $('publicProfileToggle').checked = isMyProfilePublic();
+        updateGoogleLinkBox(userData.isGoogleLinked);
     }
 
-    const dateStr = new Date().toISOString().slice(0,10);
-    const userName = JSON.parse(localStorage.getItem('userData'))?.name || "Ismeretlen";
+    function updateGoogleLinkBox(isLinked) {
+        const box = $('googleLinkBtn');
+        if (isLinked) {
+            box.dataset.state = 'linked';
+            box.innerHTML = `
+                <div class="google-linked">
+                    ${SorUi.icon('check')} Összekötve
+                    <button type="button" class="btn g sm" onclick="unlinkGoogleAccount()">Leválasztás</button>
+                </div>`;
+            return;
+        }
+        // A Google gombot csak egyszer kell kirajzolni
+        if (typeof google === 'undefined' || box.dataset.state === 'unlinked') return;
+        box.dataset.state = 'unlinked';
+        box.innerHTML = '';
+        google.accounts.id.renderButton(box, {
+            theme: 'filled_black',
+            size: 'medium',
+            text: 'continue_with',
+            width: '250'
+        });
+    }
 
-    if (format === 'json') {
-        // === JSON EXPORT (EREDETI LOGIKA) ===
-        const exportData = {
-            version: "1.0",
+    // --- Nézet mód és lista limit ---
+    const viewModeSelector = $('viewModeSelector');
+    const listLimitSelector = $('listLimitSelector');
+    const selectedText = (select) => select.options[select.selectedIndex].text;
+
+    const viewButtons = document.querySelectorAll('[data-view]'); // ugyanez a választó a listák fölött
+
+    // Régi beállításnál ("auto") és ismeretlen értéknél a kártyák jelennek meg
+    function getViewMode() {
+        const mode = localStorage.getItem('preferredViewMode');
+        return ['cards', 'list', 'table'].includes(mode) ? mode : 'cards';
+    }
+
+    function rerenderLoadedCollections() {
+        Object.keys(COLLECTIONS)
+            .filter((kind) => COLLECTIONS[kind].cards.innerHTML || COLLECTIONS[kind].tableBody.innerHTML)
+            .forEach(renderSortedCollection);
+    }
+
+    function initViewSettings() {
+        const mode = getViewMode();
+        viewModeSelector.value = mode;
+        listLimitSelector.value = localStorage.getItem('preferredListLimit') || '50';
+        document.body.classList.toggle('view-list', mode === 'list');
+        document.body.classList.toggle('view-table', mode === 'table');
+        viewButtons.forEach((button) => button.setAttribute('aria-pressed', button.dataset.view === mode));
+    }
+
+    function setViewMode(mode) {
+        localStorage.setItem('preferredViewMode', mode);
+        SorUi.morph(() => {
+            initViewSettings();
+            rerenderLoadedCollections();
+        });
+        syncSettingsToCloud();
+    }
+
+    viewButtons.forEach((button) => button.addEventListener('click', () => setViewMode(button.dataset.view)));
+    viewModeSelector.addEventListener('change', () => {
+        setViewMode(viewModeSelector.value);
+        showSuccess(`Nézet átállítva: ${selectedText(viewModeSelector)}`);
+    });
+    $('lightModeToggle').addEventListener('change', SorUi.toggleMode);
+    document.addEventListener('sorapp:mode', ({ detail }) => detail.isPicked && syncSettingsToCloud());
+
+    listLimitSelector.addEventListener('change', () => {
+        localStorage.setItem('preferredListLimit', listLimitSelector.value);
+        rerenderLoadedCollections();
+        syncSettingsToCloud();
+        showSuccess(`Limit frissítve: ${selectedText(listLimitSelector)}`);
+    });
+
+    // --- Szinkronizálás a felhővel ---
+    async function syncSettingsToCloud() {
+        const userData = getUserData();
+        if (!userData || userData.isAdmin) return;
+        try {
+            await api('SAVE_SETTINGS', {
+                settings: {
+                    cursorActive: localStorage.getItem(`cursor_pref_${userData.email}`) !== 'false',
+                    mode: SorUi.getMode(),
+                    viewMode: getViewMode(),
+                    listLimit: localStorage.getItem('preferredListLimit') || '50',
+                    headerCollapsed: localStorage.getItem('headerCollapsedPreference') === 'true',
+                    publicProfileOptIn: isMyProfilePublic()
+                }
+            });
+        } catch (error) {
+            console.warn('Nem sikerült menteni a beállításokat:', error);
+        }
+    }
+
+    // Csak letölt és alkalmaz, visszaküldeni nem kell
+    function applyCloudSettings(settings, email) {
+        if (!settings) return;
+        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn } = settings;
+        const isTrue = (value) => value === true || value === 'true';
+
+        if (cursorActive !== undefined) localStorage.setItem(`cursor_pref_${email}`, isTrue(cursorActive));
+        if (publicProfileOptIn !== undefined) {
+            localStorage.setItem(publicProfileKey(email), isTrue(publicProfileOptIn));
+        }
+        if (mode && mode !== SorUi.getMode()) SorUi.setMode(mode);
+        if (headerCollapsed !== undefined) setHeaderCollapsed(isTrue(headerCollapsed));
+        const shownSettings = () => `${getViewMode()} ${localStorage.getItem('preferredListLimit')}`;
+        const previous = shownSettings();
+        if (viewMode) localStorage.setItem('preferredViewMode', viewMode);
+        if (listLimit) localStorage.setItem('preferredListLimit', listLimit);
+        initViewSettings();
+        if (shownSettings() !== previous) rerenderLoadedCollections();
+        applyCursorPreference();
+    }
+
+    // --- Adatvédelmi frissítés: új verziónál elég a kulcsot átírni ---
+    const POLICY_KEY = 'policy_accepted_2025_google_login';
+
+    function checkPolicyUpdate() {
+        if (!localStorage.getItem(POLICY_KEY)) openModal('policyUpdateModal');
+    }
+    window.acceptPolicyUpdate = function () {
+        localStorage.setItem(POLICY_KEY, 'true');
+        closeModal('policyUpdateModal');
+        showSuccess('Köszönjük! Jó kóstolást!');
+    };
+
+    // ============================================================
+    // GYORSBILLENTYŰK
+    // ============================================================
+
+    const HOTKEY_ACTIONS = {
+        beer: () => openAddModal('beer'),
+        drink: () => openAddModal('drink'),
+        rec: () => openRecModal(),
+        roulette: () => openRandomPickerModal(),
+        support: () => openSupportModal()
+    };
+    const DEFAULT_HOTKEYS = { beer: 'b', drink: 'd', rec: 'r', roulette: 'g', support: 's' };
+    const IGNORED_KEYS = ['Control', 'Alt', 'Shift', 'Meta', 'Tab', 'CapsLock'];
+
+    let currentHotkeys = loadHotkeys();
+    let capturingAction = null;
+
+    function loadHotkeys() {
+        try {
+            return JSON.parse(localStorage.getItem('fabHotkeys')) || { ...DEFAULT_HOTKEYS };
+        } catch {
+            return { ...DEFAULT_HOTKEYS };
+        }
+    }
+
+    function saveHotkeys() {
+        localStorage.setItem('fabHotkeys', JSON.stringify(currentHotkeys));
+        renderHotkeys();
+    }
+
+    // Jelvények a FAB menüben és a beállítások listájában
+    function renderHotkeys() {
+        Object.keys(HOTKEY_ACTIONS).forEach((action) => {
+            const key = currentHotkeys[action] || '';
+            const label = key.length === 1 ? key.toUpperCase() : key;
+            const badge = document.querySelector(`.fab-option[data-action="${action}"] .hotkey-badge`);
+            if (badge) {
+                badge.textContent = label;
+                badge.classList.toggle('visible', Boolean(key));
+            }
+            const display = $(`hotkey-display-${action}`);
+            display.textContent = label || '—';
+            display.classList.toggle('hotkey-empty', !key);
+        });
+    }
+
+    function setCapturing(action) {
+        capturingAction = action;
+        document.querySelectorAll('.hotkey-capture-btn').forEach((button) => {
+            const isCapturing = button.dataset.action === action;
+            button.textContent = isCapturing ? 'Nyomj egy gombot' : 'Módosítás';
+            button.classList.toggle('capturing', isCapturing);
+        });
+    }
+
+    window.startHotkeyCapture = setCapturing;
+    window.clearHotkey = function (action) {
+        currentHotkeys[action] = null;
+        saveHotkeys();
+    };
+    window.resetHotkeys = function () {
+        currentHotkeys = { ...DEFAULT_HOTKEYS };
+        saveHotkeys();
+    };
+    window.toggleHotkeySection = function () {
+        const content = $('hotkeyContent');
+        const isOpen = content.style.display === 'block';
+        content.style.display = isOpen ? 'none' : 'block';
+        $('hotkeyArrow').closest('button').setAttribute('aria-expanded', !isOpen);
+    };
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+            if (capturingAction) return setCapturing(null);
+            // A legfelső ablak bezárása, ha van rajta X gomb
+            const openModals = document.querySelectorAll('.modal-overlay.active');
+            [...openModals].at(-1)?.querySelector('.dh > .icb')?.click();
+            closeFabMenu();
+            userView.classList.remove('menu-open');
+            adminView.classList.remove('menu-open');
+            return;
+        }
+        const key = e.key.toLowerCase();
+
+        if (capturingAction) {
+            if (IGNORED_KEYS.includes(e.key)) return;
+            e.preventDefault();
+            // Egy billentyű csak egy művelethez tartozhat
+            Object.keys(currentHotkeys).forEach((action) => {
+                if (currentHotkeys[action] === key) currentHotkeys[action] = null;
+            });
+            currentHotkeys[capturingAction] = key;
+            saveHotkeys();
+            setCapturing(null);
+            return;
+        }
+
+        // Vendégként, gépelés közben és böngésző-kombinációknál (pl. Ctrl+R) nem működnek
+        if (guestView.style.display !== 'none' || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (document.activeElement?.closest('input, textarea, select, [contenteditable]')) return;
+        if (document.querySelector('.modal-overlay.active')) return; // nyitott ablak fölé ne nyíljon másik
+
+        const action = Object.keys(HOTKEY_ACTIONS).find((id) => currentHotkeys[id] === key);
+        if (!action) return;
+        e.preventDefault();
+        HOTKEY_ACTIONS[action]();
+    });
+
+    // ============================================================
+    // IMPORT / EXPORT
+    // ============================================================
+
+    const UNRECOGNIZED_EXCEL =
+        "Nem találtam felismerhető adatot az Excelben. Használj 'Sör neve' vagy 'Ital neve' oszlopokat.";
+
+    // Excel export: munkalap → [fejléc, érték] oszlopok
+    const scoreColumns = (percentageField) => [
+        ['Külalak', (item) => item.look || 0],
+        ['Illat', (item) => item.smell || 0],
+        ['Íz', (item) => item.taste || 0],
+        ['Alkohol %', (item) => item[percentageField] || 0],
+        ['Összpontszám', (item) => item.totalScore || 0],
+        ['Átlag', (item) => item.avg || 0],
+        ['Jegyzet', (item) => item.notes || '']
+    ];
+    const EXPORT_COLUMNS = {
+        beer: [
+            ['Dátum', (beer) => formatDate(beer.date, '')],
+            ['Sör neve', (beer) => beer.beerName || ''],
+            ['Főzési hely', (beer) => beer.location || ''],
+            ['Típus', (beer) => beer.type || ''],
+            ...scoreColumns('beerPercentage')
+        ],
+        drink: [
+            ['Dátum', (drink) => formatDate(drink.date, '')],
+            ['Ital neve', (drink) => drink.drinkName || ''],
+            ['Kategória', (drink) => drink.category || ''],
+            ['Típus', (drink) => drink.type || ''],
+            ['Hely', (drink) => drink.location || ''],
+            ...scoreColumns('drinkPercentage')
+        ]
+    };
+
+    const hasNothingToExport = () => currentUserBeers.length === 0 && currentUserDrinks.length === 0;
+
+    // rows: { munkalap neve: sorok tömbje }
+    function writeWorkbook(sheets, fileName) {
+        const workbook = XLSX.utils.book_new();
+        Object.entries(sheets).forEach(([sheetName, rows]) => {
+            XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), sheetName);
+        });
+        XLSX.writeFile(workbook, fileName);
+    }
+
+    function exportAsJson(fileName) {
+        const data = {
+            version: '1.0',
             timestamp: new Date().toISOString(),
-            user: userName,
+            user: getUserData()?.name || 'Ismeretlen',
             beers: currentUserBeers,
             drinks: currentUserDrinks
         };
-
-        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(exportData, null, 2));
-        const downloadAnchorNode = document.createElement('a');
-        
-        downloadAnchorNode.setAttribute("href", dataStr);
-        downloadAnchorNode.setAttribute("download", `sor_tabla_backup_${dateStr}.json`);
-        
-        document.body.appendChild(downloadAnchorNode);
-        downloadAnchorNode.click();
-        downloadAnchorNode.remove();
-        
-        showSuccess("JSON biztonsági mentés letöltve! 📥");
-        
-    } else if (format === 'xlsx') {
-        // === EXCEL EXPORT (ÚJ FUNKCIÓ) ===
-        
-        // Munkafüzet létrehozása
-        const wb = XLSX.utils.book_new();
-        
-        // 1. SÖRÖK SHEET
-        if (currentUserBeers && currentUserBeers.length > 0) {
-            const beerHeaders = ["Dátum", "Sör neve", "Főzési hely", "Típus", "Külalak", "Illat", "Íz", "Alkohol %", "Összpontszám", "Átlag", "Jegyzet"];
-            
-            const beerRows = currentUserBeers.map(beer => [
-                beer.date ? new Date(beer.date).toLocaleDateString('hu-HU') : '',
-                beer.beerName || '',
-                beer.location || '',
-                beer.type || '',
-                beer.look || 0,
-                beer.smell || 0,
-                beer.taste || 0,
-                beer.beerPercentage || 0,
-                beer.totalScore || 0,
-                beer.avg || 0,
-                beer.notes || ''
-            ]);
-            
-            const beerData = [beerHeaders, ...beerRows];
-            const wsBeer = XLSX.utils.aoa_to_sheet(beerData);
-            XLSX.utils.book_append_sheet(wb, wsBeer, "Sörök");
-        }
-        
-        // 2. ITALOK SHEET
-        if (currentUserDrinks && currentUserDrinks.length > 0) {
-            const drinkHeaders = ["Dátum", "Ital neve", "Kategória", "Típus", "Hely", "Külalak", "Illat", "Íz", "Alkohol %", "Összpontszám", "Átlag", "Jegyzet"];
-            
-            const drinkRows = currentUserDrinks.map(drink => [
-                drink.date ? new Date(drink.date).toLocaleDateString('hu-HU') : '',
-                drink.drinkName || '',
-                drink.category || '',
-                drink.type || '',
-                drink.location || '',
-                drink.look || 0,
-                drink.smell || 0,
-                drink.taste || 0,
-                drink.drinkPercentage || 0,
-                drink.totalScore || 0,
-                drink.avg || 0,
-                drink.notes || ''
-            ]);
-            
-            const drinkData = [drinkHeaders, ...drinkRows];
-            const wsDrink = XLSX.utils.aoa_to_sheet(drinkData);
-            XLSX.utils.book_append_sheet(wb, wsDrink, "Italok");
-        }
-        
-        // Letöltés indítása
-        XLSX.writeFile(wb, `sor_tabla_backup_${dateStr}.xlsx`);
-        showSuccess("Excel biztonsági mentés letöltve! 📊");
-    }
-}
-
-    // === SEGÉDFÜGGVÉNY AZ IMPORTÁLÁSHOZ ===
-// Ez fordítja le az Excel oszlopneveket a program változóira
-function mapRowKeys(row, type) {
-    // Segédfüggvény, ami megkeresi az értéket akkor is, ha kis/nagybetű eltérés van
-    const getValue = (possibleKeys) => {
-        // Végignézzük a lehetséges kulcsokat (pl. "Sör neve", "sör neve", "Beer Name")
-        for (const key of possibleKeys) {
-            // 1. Pontos egyezés keresése
-            if (row[key] !== undefined) return row[key];
-            
-            // 2. Kisbetűs/Nagybetűs egyezés keresése
-            const foundKey = Object.keys(row).find(k => k.toLowerCase().trim() === key.toLowerCase());
-            if (foundKey && row[foundKey] !== undefined) return row[foundKey];
-        }
-        return ''; // Ha nincs találat, üres string
-    };
-
-    // Közös adatok (mindkét típusnál ugyanaz)
-    const newItem = {
-        location: getValue(['Hely', 'Főzési hely', 'Location', 'Hol']),
-        type: getValue(['Típus', 'Type', 'Jelleg']),
-        look: getValue(['Külalak', 'Look', 'Megjelenés']) || 0,
-        smell: getValue(['Illat', 'Smell']) || 0,
-        taste: getValue(['Íz', 'Taste']) || 0,
-        notes: getValue(['Jegyzet', 'Notes', 'Megjegyzés']),
-        date: getValue(['Dátum', 'Date', 'Időpont'])
-    };
-
-    // Típus-specifikus adatok
-    if (type === 'beer') {
-        newItem.beerName = getValue(['Sör neve', 'Beer Name', 'Név', 'Sör']);
-        newItem.beerPercentage = getValue(['Alkohol %', 'Alkohol', 'ABV', 'Százalék']) || 0;
-    } else if (type === 'drink') {
-        newItem.drinkName = getValue(['Ital neve', 'Drink Name', 'Név', 'Ital']);
-        newItem.category = getValue(['Kategória', 'Category', 'Fajta']);
-        newItem.drinkPercentage = getValue(['Alkohol %', 'Alkohol', 'ABV', 'Százalék']) || 0;
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    return newItem;
-}
-
-function handleImportFile(input) {
-    const file = input.files[0];
-    if (!file) return;
-
-    const fileName = file.name.toLowerCase();
-    const isExcel = fileName.endsWith('.xlsx') || fileName.endsWith('.xls');
-
-    // 1. HA EXCEL FÁJL
-    if (isExcel) {
-        const reader = new FileReader();
-        reader.onload = async function(e) {
-            try {
-                const data = new Uint8Array(e.target.result);
-                const workbook = XLSX.read(data, { type: 'array' });
-
-                let importedBeers = [];
-                let importedDrinks = [];
-
-                // Megnézzük a munkalapokat (Sheetek)
-                // Ha van "Sörök" vagy "Beers" nevű sheet
-                const beerSheetName = workbook.SheetNames.find(n => n.match(/sör|beer/i));
-                if (beerSheetName) {
-                    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[beerSheetName]);
-                    importedBeers = rows.map(r => mapRowKeys(r, 'beer'));
-                }
-
-                // Ha van "Italok" vagy "Drinks" nevű sheet
-                const drinkSheetName = workbook.SheetNames.find(n => n.match(/ital|drink/i));
-                if (drinkSheetName) {
-                    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[drinkSheetName]);
-                    importedDrinks = rows.map(r => mapRowKeys(r, 'drink'));
-                }
-
-                // Ha nem találtunk specifikus sheeteket, vegyük az elsőt és próbáljuk kitalálni
-                if (!beerSheetName && !drinkSheetName) {
-                    const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
-                    const rows = XLSX.utils.sheet_to_json(firstSheet);
-                    
-                    // Egyszerű logika: Ha van "Sör neve" oszlop -> Sör, ha "Ital neve" -> Ital
-                    rows.forEach(row => {
-                        const keys = Object.keys(row).map(k => k.toLowerCase());
-                        if (keys.some(k => k.includes('sör'))) {
-                            importedBeers.push(mapRowKeys(row, 'beer'));
-                        } else if (keys.some(k => k.includes('ital'))) {
-                            importedDrinks.push(mapRowKeys(row, 'drink'));
-                        }
-                    });
-                }
-
-                if (importedBeers.length === 0 && importedDrinks.length === 0) {
-                    throw new Error("Nem találtam felismerhető adatot az Excelben. Használj 'Sör neve' vagy 'Ital neve' oszlopokat.");
-                }
-
-                if (confirm(`Találtam ${importedBeers.length} sört és ${importedDrinks.length} italt az Excelben.\nSzeretnéd importálni őket?`)) {
-                    await sendImportDataToBackend(importedBeers, importedDrinks);
-                }
-
-            } catch (error) {
-                console.error(error);
-                showError("Hiba az Excel feldolgozásakor: " + error.message);
-            } finally {
-                input.value = '';
-            }
-        };
-        reader.readAsArrayBuffer(file);
-    } 
-    // 2. HA JSON FÁJL (Marad a régi logika)
-    else if (fileName.endsWith('.json')) {
-        const reader = new FileReader();
-        reader.onload = async function(e) {
-            try {
-                const json = JSON.parse(e.target.result);
-                if (!json.beers && !json.drinks) {
-                    throw new Error("Hibás JSON formátum!");
-                }
-                const beerCount = json.beers ? json.beers.length : 0;
-                const drinkCount = json.drinks ? json.drinks.length : 0;
-
-                if (confirm(`Találtam ${beerCount} sört és ${drinkCount} italt a JSON-ben.\nSzeretnéd importálni őket?`)) {
-                    await sendImportDataToBackend(json.beers || [], json.drinks || []);
-                }
-            } catch (error) {
-                console.error(error);
-                showError("Hiba a JSON beolvasásakor: " + error.message);
-            } finally {
-                input.value = '';
-            }
-        };
-        reader.readAsText(file);
-    } else {
-        showError("Nem támogatott fájlformátum! Csak .json vagy .xlsx.");
-        input.value = '';
-    }
-}
-
-// 3. ADATOK KÜLDÉSE A SZERVERNEK
-async function sendImportDataToBackend(beers, drinks) {
-    // Gomb megkeresése a loading állapothoz (opcionális, de szép)
-    const btn = document.querySelector('button[onclick*="importFileInput"]');
-    if(btn) {
-        btn.innerText = "Feltöltés...";
-        btn.disabled = true;
-    }
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
+    function exportAsExcel(fileName) {
+        const toRows = (kind, items) => [
+            EXPORT_COLUMNS[kind].map(([header]) => header),
+            ...items.map((item) => EXPORT_COLUMNS[kind].map(([, getValue]) => getValue(item)))
+        ];
+        writeWorkbook(
+            {
+                ...(currentUserBeers.length && { Sörök: toRows('beer', currentUserBeers) }),
+                ...(currentUserDrinks.length && { Italok: toRows('drink', currentUserDrinks) })
             },
-            body: JSON.stringify({ 
-                action: 'IMPORT_USER_DATA', 
-                beers: beers,
-                drinks: drinks
-            })
-        });
-
-        const result = await response.json();
-
-        if (!response.ok) {
-            throw new Error(result.error || "Szerver hiba");
-        }
-
-        showSuccess(result.message);
-        
-        // Adatok újratöltése, hogy látszódjon az eredmény
-        loadUserData(); // Sörök
-        loadUserDrinks(); // Italok
-
-    } catch (error) {
-        showError(error.message || "Nem sikerült az importálás.");
-    } finally {
-        if(btn) {
-            btn.innerHTML = '<span>📤</span> Visszatöltés (Import)';
-            btn.disabled = false;
-        }
-    }
-}
-    window.exportUserData = exportUserData;
-    window.handleImportFile = handleImportFile;
-
-    // --- TUTORIAL MODAL KEZELÉS ---
-
-function openTutorialModal() {
-    const modal = document.getElementById('tutorialModal');
-    if (modal) {
-        modal.classList.add('active');
-        // Letiltjuk a háttér görgetését
-        document.body.style.overflow = 'hidden';
-    }
-}
-
-function closeTutorialModal() {
-    const modal = document.getElementById('tutorialModal');
-    if (modal) {
-        modal.classList.remove('active');
-        // Visszakapcsoljuk a görgetést
-        document.body.style.overflow = '';
-    }
-}
-
-// Bezárás ESC gombra
-document.addEventListener('keydown', function(event) {
-    if (event.key === "Escape") {
-        closeTutorialModal();
-        // Hotkey capture megszakítása ESC-re
-        if (capturingAction) {
-            cancelHotkeyCapture();
-        }
-    }
-});
-
-// === GYORSBILLENTYŰ (HOTKEY) RENDSZER ===
-
-const FAB_ACTIONS = [
-    { id: 'beer',     label: '🍺 Sör hozzáadása',  fn: () => { if(typeof openAddModal === 'function') openAddModal('beer'); } },
-    { id: 'drink',    label: '🍹 Ital hozzáadása',  fn: () => { if(typeof openAddModal === 'function') openAddModal('drink'); } },
-    { id: 'rec',      label: '📢 Ajánlás írása',    fn: () => { if(typeof openRecModal === 'function') openRecModal(); } },
-    { id: 'roulette', label: '🎲 Mit igyak ma?',    fn: () => { if(typeof openRandomPickerModal === 'function') openRandomPickerModal(); } },
-    { id: 'support',  label: '❓ Segítség kérése',  fn: () => { if(typeof openSupportModal === 'function') openSupportModal(); } },
-];
-
-const DEFAULT_HOTKEYS = { beer: 'b', drink: 'd', rec: 'r', roulette: 'g', support: 's' };
-let currentHotkeys = {};
-let capturingAction = null;
-
-function loadHotkeys() {
-    try {
-        const saved = localStorage.getItem('fabHotkeys');
-        currentHotkeys = saved ? JSON.parse(saved) : { ...DEFAULT_HOTKEYS };
-    } catch(e) {
-        currentHotkeys = { ...DEFAULT_HOTKEYS };
-    }
-    applyHotkeyBadges();
-    updateHotkeySettingsUI();
-}
-
-function saveHotkeys() {
-    localStorage.setItem('fabHotkeys', JSON.stringify(currentHotkeys));
-    applyHotkeyBadges();
-    updateHotkeySettingsUI();
-}
-
-function applyHotkeyBadges() {
-    FAB_ACTIONS.forEach(action => {
-        const btn = document.querySelector(`.fab-option[data-action="${action.id}"]`);
-        if (!btn) return;
-        const badge = btn.querySelector('.hotkey-badge');
-        if (!badge) return;
-        const key = currentHotkeys[action.id];
-        if (key) {
-            badge.textContent = key.length === 1 ? key.toUpperCase() : key;
-            badge.classList.add('visible');
-        } else {
-            badge.textContent = '';
-            badge.classList.remove('visible');
-        }
-    });
-}
-
-function updateHotkeySettingsUI() {
-    FAB_ACTIONS.forEach(action => {
-        const display = document.getElementById(`hotkey-display-${action.id}`);
-        if (!display) return;
-        const key = currentHotkeys[action.id];
-        if (key) {
-            display.textContent = key.length === 1 ? key.toUpperCase() : key;
-            display.classList.remove('hotkey-empty');
-        } else {
-            display.textContent = '—';
-            display.classList.add('hotkey-empty');
-        }
-    });
-}
-
-window.startHotkeyCapture = function(actionId) {
-    // Ha már rögzítünk valamit, előbb leállítjuk
-    if (capturingAction) cancelHotkeyCapture();
-    capturingAction = actionId;
-    const btn = document.querySelector(`.hotkey-capture-btn[data-action="${actionId}"]`);
-    if (btn) {
-        btn.textContent = '⌨️ Nyomj egy gombot...';
-        btn.classList.add('capturing');
-    }
-};
-
-function cancelHotkeyCapture() {
-    if (!capturingAction) return;
-    const btn = document.querySelector(`.hotkey-capture-btn[data-action="${capturingAction}"]`);
-    if (btn) {
-        btn.textContent = 'Módosítás';
-        btn.classList.remove('capturing');
-    }
-    capturingAction = null;
-}
-
-window.clearHotkey = function(actionId) {
-    currentHotkeys[actionId] = null;
-    saveHotkeys();
-};
-
-window.resetHotkeys = function() {
-    currentHotkeys = { ...DEFAULT_HOTKEYS };
-    saveHotkeys();
-};
-
-window.toggleHotkeySection = function() {
-    const content = document.getElementById('hotkeyContent');
-    const arrow = document.getElementById('hotkeyArrow');
-    if (!content) return;
-    const isOpen = content.style.display === 'block';
-    content.style.display = isOpen ? 'none' : 'block';
-    if (arrow) arrow.textContent = isOpen ? '▼' : '▲';
-};
-
-// Globális billentyű elfogó (rögzítésre ÉS végrehajtásra)
-document.addEventListener('keydown', function(e) {
-    // --- RÖGZÍTÉSI MÓD ---
-    if (capturingAction) {
-        if (e.key === 'Escape') { cancelHotkeyCapture(); return; }
-        if (['Control', 'Alt', 'Shift', 'Meta', 'Tab', 'CapsLock'].includes(e.key)) return;
-        e.preventDefault();
-        const key = e.key.toLowerCase();
-        // Duplikátum eltávolítása
-        Object.keys(currentHotkeys).forEach(id => {
-            if (currentHotkeys[id] === key && id !== capturingAction) {
-                currentHotkeys[id] = null;
-            }
-        });
-        currentHotkeys[capturingAction] = key;
-        saveHotkeys();
-        cancelHotkeyCapture();
-        return;
+            fileName
+        );
     }
 
-    // --- NORMÁL VÉGREHAJTÁSI MÓD ---
-    // Vendég (nem bejelentkezett) nézetben NE működjenek a hotkeyek
-    const guestViewEl = document.getElementById('guestView');
-    if (guestViewEl && getComputedStyle(guestViewEl).display !== 'none') return;
+    window.openExportModal = function () {
+        if (hasNothingToExport()) return showError('Nincs mit exportálni! Előbb tölts fel adatokat.');
+        openModal('exportModal');
+    };
+    window.closeExportModal = () => closeModal('exportModal');
+    closeOnBackdropClick('exportModal', closeExportModal);
 
-    // Input mezőkben ne aktiválódjon
-    const tag = document.activeElement?.tagName;
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
-
-    const key = e.key.toLowerCase();
-    const action = FAB_ACTIONS.find(a => currentHotkeys[a.id] === key);
-    if (action) {
-        e.preventDefault();
-        action.fn();
-    }
-});
-
-// Betöltés a DOM felépülése után
-document.addEventListener('DOMContentLoaded', function() {
-    loadHotkeys();
-});
-// Ha a DOMContentLoaded már lefutott (inline script eset)
-if (document.readyState !== 'loading') {
-    loadHotkeys();
-}
-
-// Bezárás, ha a sötét háttérre kattintanak
-document.getElementById('tutorialModal')?.addEventListener('click', function(e) {
-    if (e.target === this) {
-        closeTutorialModal();
-    }
-});
-
-// --- SABLON LETÖLTÉSE (SheetJS) ---
-function downloadExcelTemplate() {
-    // 1. Sörök sablon adatok
-    const beerHeader = ["Sör neve", "Típus", "Hely", "Külalak", "Illat", "Íz", "Alkohol %", "Dátum", "Jegyzet"];
-    const beerSample = ["Minta Sör", "IPA", "Kocsma", 8, 7, 9, 6.5, "2024.01.01", "Ez csak egy példa sor, törölheted."];
-    
-    // 2. Italok sablon adatok
-    const drinkHeader = ["Ital neve", "Kategória", "Típus", "Hely", "Külalak", "Illat", "Íz", "Alkohol %", "Dátum", "Jegyzet"];
-    const drinkSample = ["Minta Whisky", "Whisky", "Rövid", "Otthon", 9, 8, 10, 40, "2024.01.01", "Példa adat."];
-
-    // Munkafüzet létrehozása
-    const wb = XLSX.utils.book_new();
-
-    // Sör sheet létrehozása
-    const wsBeers = XLSX.utils.aoa_to_sheet([beerHeader, beerSample]);
-    XLSX.utils.book_append_sheet(wb, wsBeers, "Sörök");
-
-    // Ital sheet létrehozása
-    const wsDrinks = XLSX.utils.aoa_to_sheet([drinkHeader, drinkSample]);
-    XLSX.utils.book_append_sheet(wb, wsDrinks, "Italok");
-
-    // Letöltés indítása
-    XLSX.writeFile(wb, "Sor_Tabla_Sablon.xlsx");
-    
-    // Opcionális: sikeres visszajelzés
-    showSuccess("Sablon letöltve! Töltsd ki és importáld vissza.");
-    closeTutorialModal();
-}
-    window.openTutorialModal = openTutorialModal;
-    window.closeTutorialModal = closeTutorialModal;
-    window.downloadExcelTemplate = downloadExcelTemplate;
-    
-    // === EXPORT MODAL KEZELÉS ===
-
-// 1. Modal megnyitása
-window.openExportModal = function() {
-    // Ellenőrizzük, van-e egyáltalán adat, mielőtt megnyitjuk
-    if ((!currentUserBeers || currentUserBeers.length === 0) && (!currentUserDrinks || currentUserDrinks.length === 0)) {
-        showError("Nincs mit exportálni! Előbb tölts fel adatokat.");
-        return;
-    }
-    
-    document.getElementById('exportModal').classList.add('active');
-    document.body.style.overflow = 'hidden'; // Görgetés tiltása
-}
-
-// 2. Modal bezárása
-window.closeExportModal = function() {
-    document.getElementById('exportModal').classList.remove('active');
-    document.body.style.overflow = 'auto';
-}
-
-// 3. Választás megerősítése
-window.confirmExport = function(format) {
-    // Bezárjuk a modalt
-    closeExportModal();
-    
-    // Kis késleltetéssel indítjuk a letöltést, hogy látszódjon a bezáródás
-    setTimeout(() => {
-        // Meghívjuk a korábban megírt export függvényt a választott formátummal
-        if (typeof exportUserData === 'function') {
-            exportUserData(format);
-        } else {
-            console.error("Hiba: Az exportUserData függvény nem létezik!");
-        }
-    }, 300);
-}
-
-// Bezárás kattintásra a háttérben (opcionális kényelmi funkció)
-document.getElementById('exportModal')?.addEventListener('click', function(e) {
-    if (e.target === this) {
+    window.confirmExport = function (format) {
         closeExportModal();
-    }
-});
-    // === 2FA KIKAPCSOLÁS MODAL KEZELÉSE ===
-
-window.openDisable2FAModal = function() {
-    const modal = document.getElementById('disable2FAModal');
-    const input = document.getElementById('disable2FAConfirmInput');
-    const btn = document.getElementById('finalDisable2FABtn');
-    
-    // Reset
-    if(input) input.value = '';
-    if(btn) {
-        btn.disabled = true;
-        btn.style.opacity = '0.5';
-        btn.style.cursor = 'not-allowed';
-    }
-    
-    if(modal) modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-    
-    // Figyeljük az inputot
-    if(input) {
-        input.oninput = function() {
-            if (this.value.toUpperCase() === 'KIKAPCSOL') {
-                btn.disabled = false;
-                btn.style.opacity = '1';
-                btn.style.cursor = 'pointer';
+        const fileName = `sor_tabla_backup_${new Date().toISOString().slice(0, 10)}.${format}`;
+        // Rövid késleltetés, hogy látszódjon az ablak bezáródása
+        setTimeout(() => {
+            if (format === 'json') {
+                exportAsJson(fileName);
+                showSuccess('JSON biztonsági mentés letöltve!');
             } else {
-                btn.disabled = true;
-                btn.style.opacity = '0.5';
-                btn.style.cursor = 'not-allowed';
+                exportAsExcel(fileName);
+                showSuccess('Excel biztonsági mentés letöltve!');
             }
-        }
-    }
-}
-
-window.closeDisable2FAModal = function() {
-    const modal = document.getElementById('disable2FAModal');
-    if (modal) modal.classList.remove('active');
-    document.body.style.overflow = 'auto';
-}
-
-window.confirmDisable2FA = async function() {
-    const btn = document.getElementById('finalDisable2FABtn');
-    const input = document.getElementById('disable2FAConfirmInput');
-    const toggle = document.getElementById('user2FAToggle');
-    
-    // Biztonsági ellenőrzés
-    if(input.value.toUpperCase() !== 'KIKAPCSOL') return;
-    
-    // Loading állapot
-    const originalText = btn.innerText;
-    btn.innerText = "Kikapcsolás...";
-    btn.disabled = true;
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ 
-                action: 'MANAGE_2FA', 
-                subAction: 'DISABLE' 
-            })
-        });
-        
-        if (response.ok) {
-            showSuccess("2FA sikeresen kikapcsolva! 🔓");
-            closeDisable2FAModal();
-            
-            // Most már tényleg kikapcsoljuk
-            if(toggle) toggle.checked = false;
-            
-            // Lokális adat frissítése
-            const userData = JSON.parse(localStorage.getItem('userData'));
-            if(userData) {
-                userData.has2FA = false;
-                localStorage.setItem('userData', JSON.stringify(userData));
-                syncSettingsToCloud();
-            }
-        } else {
-            const result = await response.json();
-            throw new Error(result.error || "Hiba történt.");
-        }
-    } catch (error) {
-        console.error("2FA kikapcsolási hiba:", error);
-        showError(error.message || "Nem sikerült kikapcsolni a 2FA-t.");
-        btn.innerText = originalText;
-        btn.disabled = false;
-    }
-}
-    async function refreshUserData() {
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'REFRESH_USER_DATA' })
-        });
-
-        if(response.ok) {
-            const data = await response.json();
-            const userData = JSON.parse(localStorage.getItem('userData'));
-
-            // Frissítjük a lokális adatokat
-            userData.streak = data.streak;
-            userData.achievements = data.achievements;
-            userData.badge = data.badge;
-            
-            // --- ÚJ RÉSZ: Beállítások mentése és alkalmazása ---
-            if (data.settings) {
-                // Elmentjük a settings-et a userData-ba is, hogy konzisztens legyen
-                userData.settings = data.settings;
-                
-                // És ami a legfontosabb: ALKALMAZZUK ŐKET!
-                // Ez állítja be
-                applyCloudSettings(data.settings, userData.email);
-            }
-            // --------------------------------------------------
-
-            localStorage.setItem('userData', JSON.stringify(userData));
-            
-            // UI frissítés
-            updateStreakDisplay();
-            renderAchievements();
-            
-            // Ha változott a téma vagy beállítás, a felületet is frissítjük
-            updateSettingsUI(); 
-        }
-    } catch (error) {
-        console.error("Hiba az adatok frissítésekor:", error);
-    }
-}
-    window.unlinkGoogleAccount = async function() {
-    if (!confirm("Biztosan meg akarod szüntetni a kapcsolatot a Google fiókoddal?")) return;
-
-    // Megkeressük a gombot vizuális visszajelzéshez
-    const btn = document.querySelector('#googleLinkBtn button');
-    if(btn) {
-        btn.innerText = "Bontás...";
-        btn.disabled = true;
-    }
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ action: 'UNLINK_GOOGLE_ACCOUNT' })
-        });
-
-        const result = await response.json();
-
-        if (!response.ok) throw new Error(result.error || "Hiba a leválasztáskor.");
-
-        showSuccess(result.message);
-
-        // Lokális adat frissítése
-        const userData = JSON.parse(localStorage.getItem('userData'));
-        userData.isGoogleLinked = false;
-        localStorage.setItem('userData', JSON.stringify(userData));
-        syncSettingsToCloud();
-
-        // UI Frissítése
-        updateSettingsUI();
-
-    } catch (error) {
-        showError(error.message);
-        if(btn) {
-            btn.innerText = "Leválasztás ❌";
-            btn.disabled = false;
-        }
-    }
-}
-
-    // === BEÁLLÍTÁSOK SZINKRONIZÁLÁSA A FELHŐBE ===
-
-async function syncSettingsToCloud() {
-    // 1. Összegyűjtjük az aktuális beállításokat a localStorage-ból
-    const userEmail = JSON.parse(localStorage.getItem('userData'))?.email;
-    if (!userEmail) return; // Ha nincs bejelentkezve, nem mentünk felhőbe
-
-    const settings = {
-        cursorActive: localStorage.getItem(`cursor_pref_${userEmail}`) === 'true',
-        theme: JSON.parse(localStorage.getItem('userTheme') || '{}'),
-        viewMode: localStorage.getItem('preferredViewMode') || 'auto',
-        listLimit: localStorage.getItem('preferredListLimit') || '50',
-        headerCollapsed: localStorage.getItem('headerCollapsedPreference') === 'true',
-        publicProfileOptIn: localStorage.getItem(`public_profile_optin_${userEmail}`) === 'true'
+        }, 300);
     };
 
-    // 2. Elküldjük a szervernek (háttérben)
-    try {
-        await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ 
-                action: 'SAVE_SETTINGS', 
-                settings: settings 
-            })
-        });
-        console.log("Beállítások szinkronizálva a felhőbe. ☁️");
-    } catch (e) {
-        console.warn("Nem sikerült menteni a beállításokat:", e);
-    }
-}
-
-// === BEÁLLÍTÁSOK BETÖLTÉSE BELÉPÉSKOR ===
-function applyCloudSettings(settings, userEmail) {
-    if (!settings || Object.keys(settings).length === 0) return;
-
-    console.log("Felhő beállítások alkalmazása...", settings);
-
-    // 1. Kurzor
-    if (settings.cursorActive !== undefined) {
-        localStorage.setItem(`cursor_pref_${userEmail}`, settings.cursorActive);
-        syncSettingsToCloud();
-        // Azonnali frissítés
-        if (settings.cursorActive) document.body.classList.add('custom-cursor-active');
-        else document.body.classList.remove('custom-cursor-active');
-    }
-
-    // 2. Téma
-    if (settings.theme && Object.keys(settings.theme).length > 0) {
-        localStorage.setItem('userTheme', JSON.stringify(settings.theme));
-        syncSettingsToCloud();
-        if (typeof applyTheme === 'function') applyTheme(settings.theme);
-    }
-
-    // 3. Nézet mód
-    if (settings.viewMode) {
-        localStorage.setItem('preferredViewMode', settings.viewMode);
-        syncSettingsToCloud();
-        // Ha van applyViewMode függvényed
-        if (typeof applyViewMode === 'function') applyViewMode(settings.viewMode);
-    }
-
-    // 4. Lista Limit
-    if (settings.listLimit
-) {
-        localStorage.setItem('preferredListLimit', settings.listLimit);
-        syncSettingsToCloud();
-        const limitSelector = document.getElementById('listLimitSelector');
-        if (limitSelector) limitSelector.value = settings.listLimit;
-    }
-    
-    // 5. Header
-    if (settings.headerCollapsed !== undefined) {
-        localStorage.setItem('headerCollapsedPreference', settings.headerCollapsed);
-        syncSettingsToCloud();
-        const header = document.getElementById('userHeader');
-        if(header) {
-            if(settings.headerCollapsed) header.classList.add('manual-collapsed');
-            else header.classList.remove('manual-collapsed');
+    // Excel import: API mező → elfogadott oszlopnevek (kis- és nagybetű nem számít)
+    const COMMON_IMPORT_COLUMNS = {
+        location: ['Hely', 'Főzési hely', 'Location', 'Hol'],
+        type: ['Típus', 'Type', 'Jelleg'],
+        look: ['Külalak', 'Look', 'Megjelenés'],
+        smell: ['Illat', 'Smell'],
+        taste: ['Íz', 'Taste'],
+        notes: ['Jegyzet', 'Notes', 'Megjegyzés'],
+        date: ['Dátum', 'Date', 'Időpont']
+    };
+    const ABV_COLUMNS = ['Alkohol %', 'Alkohol', 'ABV', 'Százalék'];
+    const IMPORT_COLUMNS = {
+        beer: {
+            ...COMMON_IMPORT_COLUMNS,
+            beerName: ['Sör neve', 'Beer Name', 'Név', 'Sör'],
+            beerPercentage: ABV_COLUMNS
+        },
+        drink: {
+            ...COMMON_IMPORT_COLUMNS,
+            drinkName: ['Ital neve', 'Drink Name', 'Név', 'Ital'],
+            category: ['Kategória', 'Category', 'Fajta'],
+            drinkPercentage: ABV_COLUMNS
         }
+    };
+    const NUMERIC_IMPORT_FIELDS = ['look', 'smell', 'taste', 'beerPercentage', 'drinkPercentage'];
+
+    function mapImportedRow(row, kind) {
+        const cells = Object.fromEntries(
+            Object.entries(row).map(([header, value]) => [header.toLowerCase().trim(), value])
+        );
+        return Object.fromEntries(
+            Object.entries(IMPORT_COLUMNS[kind]).map(([field, headers]) => {
+                const header = headers.find((name) => cells[name.toLowerCase()] !== undefined);
+                const value = header ? cells[header.toLowerCase()] : '';
+                return [field, value || (NUMERIC_IMPORT_FIELDS.includes(field) ? 0 : value)];
+            })
+        );
     }
 
-    // 6. Publikus profil (Toplista láthatóság, OPT-IN)
-    if (settings.publicProfileOptIn !== undefined) {
-        const isPublic = settings.publicProfileOptIn === true || settings.publicProfileOptIn === 'true';
-        localStorage.setItem(`public_profile_optin_${userEmail}`, isPublic);
-        syncSettingsToCloud();
-        const ppToggle = document.getElementById('publicProfileToggle');
-        if (ppToggle) ppToggle.checked = isPublic;
-    }
-}
-    
-   // === TÉMA TESTRESZABÁS FUNKCIÓK ===
+    async function readExcelFile(file) {
+        const { SheetNames, Sheets } = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const rowsOf = (sheetName) => (sheetName ? XLSX.utils.sheet_to_json(Sheets[sheetName]) : []);
+        const beerSheet = SheetNames.find((name) => /sör|beer/i.test(name));
+        const drinkSheet = SheetNames.find((name) => /ital|drink/i.test(name));
 
-// Előre beállított témák definíciója
-const presetThemes = {
-    'dark-purple': {
-        name: 'Sötét Lila',
-        bgColor1: '#1f005c',
-        bgColor2: '#10002b',
-        bgColor3: '#000000',
-        textColor: '#e0e0e0',
-        textSecondary: '#b0b0b0',
-        accentColor: '#8a73ff'
-    },
-    'ocean': {
-        name: 'Óceán',
-        bgColor1: '#0f2027',
-        bgColor2: '#203a43',
-        bgColor3: '#2c5364',
-        textColor: '#e8f4f8',
-        textSecondary: '#b0c4de',
-        accentColor: '#4fc3f7'
-    },
-    'sunset': {
-        name: 'Naplemente',
-        bgColor1: '#FF512F',
-        bgColor2: '#DD2476',
-        bgColor3: '#000000',
-        textColor: '#fff0f0',
-        textSecondary: '#ffb3b3',
-        accentColor: '#ff6b9d'
-    },
-    'forest': {
-        name: 'Erdő',
-        bgColor1: '#134E5E',
-        bgColor2: '#71B280',
-        bgColor3: '#000000',
-        textColor: '#e8f5e9',
-        textSecondary: '#a5d6a7',
-        accentColor: '#66bb6a'
-    },
-    'midnight': {
-        name: 'Éjfél',
-        bgColor1: '#232526',
-        bgColor2: '#414345',
-        bgColor3: '#000000',
-        textColor: '#e0e0e0',
-        textSecondary: '#9e9e9e',
-        accentColor: '#78909c'
-    },
-    'aurora': {
- 
-       name: 'Aurora',
-        bgColor1: '#00467F',
-        bgColor2: '#A5CC82',
-        bgColor3: '#000000',
-        textColor: '#e8f5e9',
-        textSecondary: '#b2dfdb',
-        accentColor: '#4db6ac'
-    },
-    'fire': {
-        name: 'Tűz',
-        bgColor1: '#C33764',
-        bgColor2: '#1D2671',
-        bgColor3: '#000000',
-        textColor: '#ffe0e0',
-        textSecondary: '#ffb3b3',
-        accentColor: '#f48fb1'
-    },
-    'cyber': {
-        name: 'Cyber',
-        bgColor1: '#0F2027',
-        bgColor2: '#2C5364',
-        bgColor3: '#000000',
-        textColor: '#00ff9f',
-        textSecondary: '#00d4aa',
-        accentColor: '#00ffff'
+        let beerRows = rowsOf(beerSheet);
+        let drinkRows = rowsOf(drinkSheet);
+        if (!beerSheet && !drinkSheet) {
+            // Nincs felismerhető nevű munkalap: az elsőn az oszlopnevek döntenek
+            const hasColumn = (row, word) => Object.keys(row).some((header) => header.toLowerCase().includes(word));
+            const rows = rowsOf(SheetNames[0]);
+            beerRows = rows.filter((row) => hasColumn(row, 'sör'));
+            drinkRows = rows.filter((row) => !hasColumn(row, 'sör') && hasColumn(row, 'ital'));
+        }
+        if (beerRows.length === 0 && drinkRows.length === 0) throw new Error(UNRECOGNIZED_EXCEL);
+        return {
+            beers: beerRows.map((row) => mapImportedRow(row, 'beer')),
+            drinks: drinkRows.map((row) => mapImportedRow(row, 'drink'))
+        };
     }
-};
 
-// Téma betöltése localStorage-ból
-function loadThemeFromStorage() {
-    const savedTheme = localStorage.getItem('userTheme');
-    if (savedTheme) {
+    async function readJsonFile(file) {
+        const { beers, drinks } = JSON.parse(await file.text());
+        if (!beers && !drinks) throw new Error('Hibás JSON formátum!');
+        return { beers: beers || [], drinks: drinks || [] };
+    }
+
+    window.handleImportFile = async function (input) {
+        const file = input.files[0];
+        if (!file) return;
+        const isExcel = /\.xlsx?$/i.test(file.name);
         try {
-            const theme = JSON.parse(savedTheme);
-            applyTheme(theme);
-            
-            // Ha előre beállított téma, jelöljük aktívnak
-            if (theme.preset) {
-                document.querySelectorAll('.theme-preset-btn').forEach(btn => {
-                    btn.classList.remove('active');
-                    if (btn.dataset.theme === theme.preset) {
-                        btn.classList.add('active');
-                    }
-                });
+            if (!isExcel && !/\.json$/i.test(file.name)) {
+                showError('Nem támogatott fájlformátum! Csak .json vagy .xlsx.');
+                return;
             }
-        } catch (e) {
-            console.error('Hiba a téma betöltésekor:', e);
+            const { beers, drinks } = await (isExcel ? readExcelFile(file) : readJsonFile(file));
+            const source = isExcel ? 'az Excelben' : 'a JSON-ben';
+            const question = `Találtam ${beers.length} sört és ${drinks.length} italt ${source}.\nSzeretnéd importálni őket?`;
+            if (confirm(question)) await importUserData(beers, drinks);
+        } catch (error) {
+            console.error('Hiba az importáláskor:', error);
+            showError(`Hiba ${isExcel ? 'az Excel feldolgozásakor' : 'a JSON beolvasásakor'}: ${error.message}`);
+        } finally {
+            input.value = ''; // ugyanaz a fájl újra kiválasztható legyen
         }
-    }
-}
-
-// Téma alkalmazása
-function applyTheme(theme) {
-    document.documentElement.style.setProperty('--bg-color-1', theme.bgColor1);
-    document.documentElement.style.setProperty('--bg-color-2', theme.bgColor2);
-    document.documentElement.style.setProperty('--bg-color-3', theme.bgColor3);
-    document.documentElement.style.setProperty('--text-primary', theme.textColor);
-    document.documentElement.style.setProperty('--text-secondary', theme.textSecondary);
-    document.documentElement.style.setProperty('--accent-color', theme.accentColor);
-    
-    document.body.classList.add('custom-theme');
-    
-    // Háttér frissítése
-    document.body.style.background = `linear-gradient(135deg, ${theme.bgColor1} 0%, ${theme.bgColor2} 50%, ${theme.bgColor3} 100%)`;
-    document.body.style.backgroundAttachment = 'fixed';
-    
-    // Input mezők frissítése
-    updateColorInputs(theme);
-    
-    // Előnézet frissítése
-    updateThemePreview(theme);
-}
-
-// Szín input mezők frissítése
-function updateColorInputs(theme) {
-    if (document.getElementById('bgColor1')) {
-        document.getElementById('bgColor1').value = theme.bgColor1;
-        document.getElementById('bgColor1Text').value = theme.bgColor1;
-        document.getElementById('bgColor2').value = theme.bgColor2;
-        document.getElementById('bgColor2Text').value = theme.bgColor2;
-        document.getElementById('bgColor3').value = theme.bgColor3;
-        document.getElementById('bgColor3Text').value = theme.bgColor3;
-        document.getElementById('textColor').value = theme.textColor;
-        document.getElementById('textColorText').value = theme.textColor;
-        document.getElementById('textSecondary').value = theme.textSecondary;
-        document.getElementById('textSecondaryText').value = theme.textSecondary;
-        document.getElementById('accentColor').value = theme.accentColor;
-        document.getElementById('accentColorText').value = theme.accentColor;
-    }
-}
-
-// Előnézet frissítése
-function updateThemePreview(theme) {
-    const previewBg = document.getElementById('themePreviewBg');
-    const previewText = document.getElementById('previewText');
-    const previewSecondary = document.getElementById('previewSecondary');
-    const previewAccent = document.getElementById('previewAccent');
-    
-    if (previewBg) {
-        previewBg.style.background = `linear-gradient(135deg, ${theme.bgColor1} 0%, ${theme.bgColor2} 50%, ${theme.bgColor3} 100%)`;
-        previewText.style.color = theme.textColor;
-        previewSecondary.style.color = theme.textSecondary;
-        previewAccent.style.color = theme.accentColor;
-    }
-}
-
-// Event listener-ek inicializálása
-function initThemeCustomization() {
-    // 1. Előre beállított témák gombjai
-    document.querySelectorAll('.theme-preset-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const themeName = btn.dataset.theme;
-            const theme = { ...presetThemes[themeName], preset: themeName };
-            
-            // Aktív állapot beállítása a gombokon
-            document.querySelectorAll('.theme-preset-btn').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            
-            // Téma alkalmazása és mentése
-            applyTheme(theme);
-            localStorage.setItem('userTheme', JSON.stringify(theme));
-            syncSettingsToCloud();
-            
-            showNotification('✨ Téma alkalmazva: ' + theme.name, 'success');
-        });
-    });
-    
-    // 2. Színválasztók szinkronizálása (Input és Text mezők)
-    const colorInputPairs = [
-        ['bgColor1', 'bgColor1Text'],
-        ['bgColor2', 'bgColor2Text'],
-        ['bgColor3', 'bgColor3Text'],
-        ['textColor', 'textColorText'],
-        ['textSecondary', 'textSecondaryText'],
-        ['accentColor', 'accentColorText']
-    ];
-    
-    colorInputPairs.forEach(([colorId, textId]) => {
-        const colorInput = document.getElementById(colorId);
-        const textInput = document.getElementById(textId);
-        
-        if (colorInput && textInput) {
-            // Ha a színválasztót tekergeted
-            colorInput.addEventListener('input', (e) => {
-                textInput.value = e.target.value;
-                updateLivePreview();
-            });
-            
-            // Ha a szöveges mezőbe írsz
-            textInput.addEventListener('input', (e) => {
-                let value = e.target.value;
-                // Hex szín validáció
-                if (value.match(/^#[0-9A-Fa-f]{6}$/)) {
-                    colorInput.value = value;
-                    updateLivePreview();
-                }
-            });
-        }
-    });
-    
-    // 3. Egyéni téma alkalmazása gomb
-    const applyBtn = document.getElementById('applyCustomTheme');
-    if (applyBtn) {
-        applyBtn.addEventListener('click', () => {
-            const theme = {
-                bgColor1: document.getElementById('bgColor1').value,
-                bgColor2: document.getElementById('bgColor2').value,
-                bgColor3: document.getElementById('bgColor3').value,
-                textColor: document.getElementById('textColor').value,
-                textSecondary: document.getElementById('textSecondary').value,
-                accentColor: document.getElementById('accentColor').value,
-                preset: null // Ez egyéni téma, nincs preset neve
-            };
-            
-            // Előre beállított témák kijelölésének megszüntetése
-            document.querySelectorAll('.theme-preset-btn').forEach(b => b.classList.remove('active'));
-            
-            applyTheme(theme);
-            localStorage.setItem('userTheme', JSON.stringify(theme));
-            syncSettingsToCloud();
-            
-            showNotification('✨ Egyéni téma alkalmazva!', 'success');
-        });
-    }
-    
-    // 4. Téma visszaállítása (TELJES ALAPHELYZET)
-    const resetBtn = document.getElementById('resetTheme');
-    if (resetBtn) {
-        resetBtn.addEventListener('click', () => {
-            // Töröljük a mentett beállítást
-            localStorage.removeItem('userTheme');
-            
-            // Levesszük a 'custom-theme' osztályt, így visszatér a CSS-ben lévő eredeti
-            document.body.classList.remove('custom-theme');
-            
-            // Töröljük a JS által beállított inline stílusokat
-            document.body.style.background = '';
-            document.body.style.backgroundAttachment = '';
-            document.documentElement.style = ''; // CSS változók törlése
-
-            // Szinkronizálás (törlés a felhőből is)
-            syncSettingsToCloud();
-            
-            // Gombok kijelölésének törlése
-            document.querySelectorAll('.theme-preset-btn').forEach(btn => {
-                btn.classList.remove('active');
-            });
-            
-            // Opcionális: Inputok visszaállítása egy alapértelmezett értékre, hogy ne nézzenek ki furán
-            if (typeof presetThemes !== 'undefined' && presetThemes['dark-purple']) {
-                 updateColorInputs(presetThemes['dark-purple']);
-            }
-            
-            showNotification('🔄 Eredeti kinézet visszaállítva', 'success');
-        });
-    }
-}
-
-// Élő előnézet frissítése
-function updateLivePreview() {
-    const theme = {
-        bgColor1: document.getElementById('bgColor1').value,
-        bgColor2: document.getElementById('bgColor2').value,
-        bgColor3: document.getElementById('bgColor3').value,
-        textColor: document.getElementById('textColor').value,
-        textSecondary: document.getElementById('textSecondary').value,
-        accentColor: document.getElementById('accentColor').value
     };
-    
-    updateThemePreview(theme);
-}
 
-    window.toggleThemeSection = function() {
-    const content = document.getElementById('themeContent');
-    const arrow = document.getElementById('themeArrow');
-    const header = arrow.closest('.theme-accordion-header');
-
-    if (content.classList.contains('active')) {
-        // Bezárás
-        content.classList.remove('active');
-        header.classList.remove('active');
-    } else {
-        // Kinyitás
-        content.classList.add('active');
-        header.classList.add('active');
-    }
-}
-
-// Értesítés megjelenítése (ha nincs még ilyen függvény)
-    function showNotification(message, type = 'info') {
-        // Ha van meglévő értesítési rendszer, használjuk azt
-        // Különben egyszerű alert
-        if (typeof showToast !== 'undefined') {
-            showToast(message, type);
-        } else {
-            // Egyszerű toast létrehozása
-            const toast = document.createElement('div');
-            toast.className = 'theme-toast';
-            toast.textContent = message;
-            toast.style.cssText = `
-                position: fixed;
-                top: 20px;
-                right: 20px;
-                background: ${type === 'success' ? '#27ae60' : '#667eea'};
-                color: white;
-                padding: 15px 25px;
-                border-radius: 10px;
-                box-shadow: 0 4px 20px rgba(0,0,0,0.3);
-                z-index: 99999;
-                animation: slideInRight 0.3s ease;
-            `;
-            
-            document.body.appendChild(toast);
-            
-            setTimeout(() => {
-                toast.style.animation = 'slideOutRight 0.3s ease';
-                setTimeout(() => toast.remove(), 300);
-            }, 3000);
+    async function importUserData(beers, drinks) {
+        const button = document.querySelector('button[onclick*="importFileInput"]');
+        const originalHtml = button.innerHTML;
+        button.textContent = 'Feltöltés...';
+        button.disabled = true;
+        try {
+            const result = await api('IMPORT_USER_DATA', { beers, drinks });
+            showSuccess(result.message);
+            await loadUserData();
+            await loadUserDrinks();
+        } catch (error) {
+            handleApiError(error, 'Nem sikerült az importálás.');
+        } finally {
+            button.innerHTML = originalHtml;
+            button.disabled = false;
         }
     }
 
-    // --- INICIALIZÁLÁS (JAVÍTOTT RÉSZ) ---
-    // Mivel a kód egésze már egy DOMContentLoaded eseményen belül van,
-    // itt már nem kell újra várni az eseményre, közvetlenül hívjuk meg a függvényeket.
+    window.openTutorialModal = () => openModal('tutorialModal');
+    window.closeTutorialModal = () => closeModal('tutorialModal');
+    closeOnBackdropClick('tutorialModal', closeTutorialModal);
 
-    // Téma betöltése
-    loadThemeFromStorage();
-    
-    // Event listener-ek inicializálása
-    initThemeCustomization();
-
-    // Toast animációk CSS-ben (ha nincs már)
-    const style = document.createElement('style');
-    style.textContent = `
-        @keyframes slideInRight {
-            from { transform: translateX(400px); opacity: 0; }
-            to { transform: translateX(0); opacity: 1; }
-        }
-        
-        @keyframes slideOutRight {
-            from { transform: translateX(0); opacity: 1; }
-            to { transform: translateX(400px); opacity: 0; }
-        }
-    `;
-    document.head.appendChild(style);
-
-// Globális változó a jegyek tárolására
-let allTickets = [];
-
-// 1. Hibajegyek betöltése
-async function loadAdminTickets() {
-    const container = document.getElementById('ticketsGrid');
-    if(!container) return;
-    
-    container.innerHTML = '<div class="recap-spinner"></div>';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
+    window.downloadExcelTemplate = function () {
+        const scores = ['Külalak', 'Illat', 'Íz', 'Alkohol %', 'Dátum', 'Jegyzet'];
+        const beerNote = 'Ez csak egy példa sor, törölheted.';
+        writeWorkbook(
+            {
+                Sörök: [
+                    ['Sör neve', 'Típus', 'Hely', ...scores],
+                    ['Minta Sör', 'IPA', 'Kocsma', 8, 7, 9, 6.5, '2024.01.01', beerNote]
+                ],
+                Italok: [
+                    ['Ital neve', 'Kategória', 'Típus', 'Hely', ...scores],
+                    ['Minta Whisky', 'Whisky', 'Rövid', 'Otthon', 9, 8, 10, 40, '2024.01.01', 'Példa adat.']
+                ]
             },
-            body: JSON.stringify({ action: 'GET_SUPPORT_TICKETS' })
-        });
-        const tickets = await response.json();
-        
-        if (!response.ok) throw new Error(tickets.error || "Hiba a betöltéskor");
+            'Sor_Tabla_Sablon.xlsx'
+        );
+        showSuccess('Sablon letöltve! Töltsd ki és importáld vissza.');
+        closeTutorialModal();
+    };
 
-        allTickets = tickets;
-        renderTickets(allTickets); // Megjelenítés
+    // ============================================================
+    // PWA TELEPÍTÉS
+    // ============================================================
 
-    } catch (error) {
-        console.error(error);
-        container.innerHTML = '<p class="no-results">Hiba történt a jegyek betöltésekor.</p>';
-    }
-}
+    const installContainer = $('pwaInstallContainer');
+    let deferredInstallPrompt = null;
 
-// 2. Megjelenítés (Render)
-function renderTickets(ticketsToRender) {
-    const container = document.getElementById('ticketsGrid');
-    container.innerHTML = '';
-
-    if (ticketsToRender.length === 0) {
-        container.innerHTML = '<p class="no-results">Nincs megjeleníthető hibajegy. 🎉</p>';
-        return;
-    }
-
-    ticketsToRender.forEach(ticket => {
-        // Státusz szerinti színek és ikonok
-        let statusColor = '#3498db'; // Default kék
-        let statusIcon = '🆕';
-        
-        if (ticket.status === 'Új') { statusColor = '#e74c3c'; statusIcon = '🔴'; }
-        if (ticket.status === 'Folyamatban') { statusColor = '#f39c12'; statusIcon = '⏳'; }
-        if (ticket.status === 'Megoldva') { statusColor = '#27ae60'; statusIcon = '✅'; }
-
-        // Biztonságos szöveg
-        const safeSubject = ticket.subject.replace(/</g, "&lt;");
-        const safeMsg = ticket.message.replace(/</g, "&lt;").replace(/\n/g, '<br>');
-
-        const card = `
-        <div class="ticket-card" style="border-left: 4px solid ${statusColor};">
-            <div class="ticket-header">
-                <span class="ticket-id">#${ticket.originalIndex}</span>
-                <span class="ticket-date">${ticket.date}</span>
-                <div class="ticket-status-badge" style="background: ${statusColor}20; color: ${statusColor}; border: 1px solid ${statusColor};">
-                    ${statusIcon} ${ticket.status}
-                </div>
-            </div>
-            
-            <div class="ticket-body">
-                <h4 class="ticket-subject">${safeSubject}</h4>
-                <div class="ticket-sender">
-                    👤 <strong>${ticket.name}</strong> &lt;<a href="mailto:${ticket.email}" style="color:#aaa;">${ticket.email}</a>&gt;
-                </div>
-                <div class="ticket-message">${safeMsg}</div>
-            </div>
-
-            <div class="ticket-actions">
-                <select class="ticket-status-select" onchange="updateTicketStatus(${ticket.originalIndex}, this.value)">
-                    <option value="" disabled selected>Státusz módosítása...</option>
-                    <option value="Új">🔴 Vissza: Új</option>
-                    <option value="Folyamatban">⏳ Folyamatban</option>
-                    <option value="Megoldva">✅ Kész (Megoldva)</option>
-                </select>
-                <a href="mailto:${ticket.email}?subject=Válasz: ${encodeURIComponent(ticket.subject)}" class="ticket-reply-btn">
-                    ✉️ Válasz
-                </a>
-            </div>
-        </div>
-        `;
-        container.insertAdjacentHTML('beforeend', card);
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault(); // saját gombot mutatunk a beállításokban
+        deferredInstallPrompt = e;
+        installContainer.style.display = 'flex';
     });
-}
+    $('installPwaSettingsBtn').addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        const prompt = deferredInstallPrompt;
+        deferredInstallPrompt = null; // csak egyszer használható
+        prompt.prompt();
+        const { outcome } = await prompt.userChoice;
+        if (outcome === 'accepted') installContainer.style.display = 'none';
+    });
+    window.addEventListener('appinstalled', () => {
+        installContainer.style.display = 'none';
+        showSuccess('Az alkalmazás sikeresen telepítve!');
+    });
 
-// 3. Státusz Frissítése
-window.updateTicketStatus = async function(index, newStatus) {
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ 
-                action: 'UPDATE_TICKET_STATUS', 
-                originalIndex: index,
-                newStatus: newStatus
-            })
+    // ============================================================
+    // ADMIN: HIBAJEGYEK ÉS MODERÁCIÓ
+    // ============================================================
+
+    const STATUS_COLORS = { Új: '#e0492f', Folyamatban: '#ffb81c', Megoldva: '#6aa329' };
+
+    let allTickets = [];
+    let ticketFilter = 'all';
+
+    async function loadAdminTickets() {
+        const grid = $('ticketsGrid');
+        grid.innerHTML = '<div class="recap-spinner"></div>';
+        try {
+            allTickets = await api('GET_SUPPORT_TICKETS');
+            renderTickets();
+        } catch (error) {
+            console.error('Hiba a jegyek betöltésekor:', error);
+            grid.innerHTML = '<p class="no-results">Hiba történt a jegyek betöltésekor.</p>';
+        }
+    }
+    window.loadAdminTickets = loadAdminTickets;
+
+    window.filterTickets = function (status) {
+        ticketFilter = status;
+        document.querySelectorAll('.filter-chip').forEach((chip) => {
+            chip.classList.toggle('active', chip.dataset.status === status);
         });
+        renderTickets();
+    };
 
-        if (response.ok) {
+    function renderTickets() {
+        $('ticketsGrid').innerHTML =
+            allTickets
+                .filter((ticket) => ticketFilter === 'all' || ticket.status === ticketFilter)
+                .map(ticketHtml)
+                .join('') || '<p class="no-results">Nincs megjeleníthető hibajegy.</p>';
+    }
+
+    function ticketHtml(ticket) {
+        const email = escapeHtml(ticket.email);
+        const replySubject = encodeURIComponent(`Válasz: ${ticket.subject}`);
+        return `
+            <article class="ticket-card">
+                <div class="ticket-header">
+                    <span>#${ticket.originalIndex}</span>
+                    <span>${escapeHtml(ticket.date)}</span>
+                    <span class="status" style="--c: ${STATUS_COLORS[ticket.status] || '#6f82ff'}">${escapeHtml(ticket.status)}</span>
+                </div>
+                <h3>${escapeHtml(ticket.subject)}</h3>
+                <p><strong>${escapeHtml(ticket.name)}</strong> <a href="mailto:${email}">${email}</a></p>
+                <p>${escapeHtml(ticket.message).replace(/\n/g, '<br>')}</p>
+                <div class="ticket-actions">
+                    <select class="fld ticket-status-select" aria-label="Státusz módosítása" onchange="updateTicketStatus(${ticket.originalIndex}, this.value)">
+                        <option value="" disabled selected>Státusz módosítása</option>
+                        <option value="Új">Vissza: Új</option>
+                        <option value="Folyamatban">Folyamatban</option>
+                        <option value="Megoldva">Megoldva</option>
+                    </select>
+                    <a href="mailto:${email}?subject=${replySubject}" class="btn g sm">${SorUi.icon('mail')}Válasz</a>
+                </div>
+            </article>`;
+    }
+
+    window.updateTicketStatus = async function (originalIndex, newStatus) {
+        try {
+            await api('UPDATE_TICKET_STATUS', { originalIndex, newStatus });
             showSuccess(`Státusz frissítve: ${newStatus}`);
-            // Helyi adat frissítése újratöltés nélkül
-            const ticket = allTickets.find(t => t.originalIndex === index);
-            if(ticket) ticket.status = newStatus;
-            
-            // Újrarenderelés az aktuális szűrővel
-            const activeFilter = document.querySelector('.filter-chip.active')?.innerText.replace(/🔴|🟡|🟢/g, '').trim() || 'all';
-            filterTickets(activeFilter);
-        } else {
-            showError("Hiba a mentéskor.");
+            const ticket = allTickets.find((item) => item.originalIndex === originalIndex);
+            if (ticket) ticket.status = newStatus;
+        } catch (error) {
+            console.error('Hiba a jegy mentésekor:', error);
+            showError(error.message || 'Hiba a mentéskor.');
         }
-    } catch (e) {
-        console.error(e);
-        showError("Hálózati hiba.");
-    }
-}
-
-// 4. Szűrés (Kliens oldali)
-window.filterTickets = function(status) {
-    // Gombok aktív állapota
-    document.querySelectorAll('.filter-chip').forEach(btn => {
-        btn.classList.remove('active');
-        if(btn.innerText.includes(status) || (status==='all' && btn.innerText==='Összes')) {
-            btn.classList.add('active');
-        }
-    });
-
-    if (status === 'all') {
-        renderTickets(allTickets);
-    } else {
-        const filtered = allTickets.filter(t => t.status === status);
-        renderTickets(filtered);
-    }
-}
-    // === JELENTÉS RENDSZER (USER SIDE) ===
-
-window.openReportModal = function(type, contentId, contentName) {
-    document.getElementById('reportType').value = type;
-    document.getElementById('reportContentId').value = contentId;
-    
-    // A 'reportTargetUser' hidden input már nem kell, vagy üresen hagyjuk
-    if(document.getElementById('reportTargetUser')) {
-        document.getElementById('reportTargetUser').value = ''; 
-    }
-
-    // A modalban a "Kit jelentesz?" helyett azt írjuk ki, hogy "Mit jelentesz?"
-    // Így nem az email jelenik meg, hanem pl. a Sör neve vagy az Ötlet szövege
-    const targetDisplay = document.getElementById('reportTargetName');
-    if (targetDisplay) {
-        targetDisplay.textContent = contentName ? `"${contentName}"` : `#${contentId}`;
-        targetDisplay.style.fontStyle = 'italic';
-    }
-    
-    document.getElementById('reportModal').classList.add('active');
-}
-
-window.closeReportModal = function() {
-    document.getElementById('reportModal').classList.remove('active');
-    document.getElementById('reportForm').reset();
-}
-
-document.getElementById('reportForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = e.target.querySelector('button');
-    setLoading(btn, true);
-
-    const data = {
-        action: 'REPORT_CONTENT',
-        type: document.getElementById('reportType').value,
-        contentId: document.getElementById('reportContentId').value,
-        // reportedUserEmail: TÖRÖLVE! A backend keresi ki ID alapján.
-        reason: document.getElementById('reportReason').value + ' ' + document.getElementById('reportDetails').value
+        renderTickets();
     };
 
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify(data)
-        });
-        
-        if (response.ok) {
-            showSuccess("Jelentés sikeresen elküldve! 🛡️");
-            closeReportModal();
-        } else {
-            showError("Hiba a küldéskor.");
+    // --- Bejelentett tartalmak ---
+    async function loadModerationTasks() {
+        const list = $('moderationList');
+        list.innerHTML = '<div class="recap-spinner"></div>';
+        try {
+            const reports = await api('GET_MODERATION_TASKS');
+            list.innerHTML = reports.map(reportHtml).join('') || '<p class="no-results">Nincs nyitott jelentés.</p>';
+        } catch (error) {
+            console.error('Hiba a jelentések betöltésekor:', error);
+            list.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
         }
-    } catch(err) { showError(err.message); }
-    finally { setLoading(btn, false); }
-});
-    // === MODERÁCIÓ (ADMIN SIDE) ===
+    }
+    window.loadModerationTasks = loadModerationTasks;
 
-// 1. Jelentések betöltése (ID hozzáadása a kártyákhoz a könnyebb törlésért)
-async function loadModerationTasks() {
-    const container = document.getElementById('moderationList');
-    if (!container) return;
+    const reportHtml = (report) => `
+        <article class="ticket-card" id="report-card-${report.index}">
+            <div class="ticket-header">
+                <span>${escapeHtml(report.date)}</span>
+                <span class="status" style="--c: #e0492f">${escapeHtml(report.type)}</span>
+            </div>
+            <h3>${escapeHtml(report.reportedUser)}</h3>
+            <p>${escapeHtml(report.content)}</p>
+            <p>Ok: <strong>${escapeHtml(report.reason)}</strong></p>
+            <div class="ticket-actions">
+                <button type="button" class="btn g sm" onclick="dismissReport(${report.index})">Elvetés</button>
+                <button type="button" class="btn danger sm" onclick="warnUser(${toJsArg(report.reportedUser)}, ${report.index})">Figyelmeztetés</button>
+            </div>
+        </article>`;
 
-    container.innerHTML = '<div class="recap-spinner"></div>';
-    
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_MODERATION_TASKS' })
+    // Jelentés lezárása: a kártya elhalványul, siker esetén eltűnik
+    async function resolveReport(reportIndex, action, payload) {
+        const card = $(`report-card-${reportIndex}`);
+        if (card) card.style.opacity = '0.3';
+        try {
+            const result = await api(action, payload);
+            card?.remove();
+            if ($('moderationList').children.length === 0) {
+                $('moderationList').innerHTML = '<p class="no-results">Nincs több jelentés.</p>';
+            }
+            return result;
+        } catch (error) {
+            if (card) card.style.opacity = '1';
+            console.error('Hiba a jelentés lezárásakor:', error);
+            showError(error.message || 'Hiba történt.');
+            return null;
+        }
+    }
+
+    window.dismissReport = async function (reportIndex) {
+        if (!confirm('Biztosan elveted a jelentést?')) return;
+        const result = await resolveReport(reportIndex, 'UPDATE_TICKET_STATUS', {
+            originalIndex: reportIndex,
+            newStatus: 'Lezárva (Elvetve)'
         });
-        const reports = await response.json();
-        
-        container.innerHTML = ''; // Spinner törlése
-        
-        if (!response.ok) throw new Error("Hiba.");
-        if (reports.length === 0) {
-            container.innerHTML = '<p class="no-results">Nincs nyitott jelentés. 🕊️</p>';
+        if (result) showSuccess('Jelentés elvetve.');
+    };
+
+    window.warnUser = async function (targetEmail, reportIndex) {
+        if (!confirm(`Biztosan figyelmeztetést adsz neki: ${targetEmail}?`)) return;
+        const result = await resolveReport(reportIndex, 'WARN_USER', { targetEmail, reportIndex });
+        if (result) alert(result.message);
+    };
+
+    // --- Rejtett admin belépés: 5 gyors kattintás a nyitóoldal korsójára ---
+    const closeAdminModal = () => closeModal('adminModal');
+    let secretClicks = 0;
+    let secretClickTimer;
+
+    $('secretAdminTrigger').addEventListener('click', (e) => {
+        if (!isCursorActive()) createBeerBubbles(e.clientX, e.clientY); // aktív kurzornál már a globális figyelő buborékol
+        clearTimeout(secretClickTimer);
+        if (++secretClicks >= 5) {
+            secretClicks = 0;
+            openModal('adminModal');
             return;
         }
-
-        reports.forEach(rep => {
-            // Egyedi ID-t adunk a kártyának: ticket-card-INDEX
-            const html = `
-            <div class="ticket-card" id="ticket-card-${rep.index}" style="border-left: 4px solid #e74c3c;">
-                <div class="ticket-header">
-                    <span>${rep.date}</span>
-                    <span style="color: #e74c3c; font-weight:bold;">${escapeHtml(rep.type)}</span>
-                </div>
-                <div class="ticket-body">
-                    <h4 style="color:white;">${escapeHtml(rep.reportedUser)}</h4>
-                    <p style="color:#aaa; font-style:italic;">"${escapeHtml(rep.content)}"</p>
-                    <p style="color:#f39c12; margin-top:5px;">Ok: <strong>${escapeHtml(rep.reason)}</strong></p>
-                </div>
-                <div class="ticket-actions" style="margin-top:10px; border-top:1px solid #444; padding-top:10px;">
-                    <button class="delete-btn-mini" style="background:#555;" onclick="dismissReport(${rep.index})">Elvetés</button>
-                    <button class="delete-btn-mini" style="background:#e74c3c;" onclick="warnUser('${rep.reportedUser}', ${rep.index})">⚠️ Figyelmeztetés</button>
-                </div>
-            </div>`;
-            container.insertAdjacentHTML('beforeend', html);
-        });
-    } catch (e) { 
-        console.error(e); 
-        container.innerHTML = '<p class="error">Hiba a betöltéskor.</p>';
-    }
-}
-
-// 2. Elvetés javítása (Azonnali eltüntetés)
-window.dismissReport = async function(reportIndex) {
-    if(!confirm("Biztosan elveted a jelentést?")) return;
-    
-    // Azonnal elrejtjük a kártyát, hogy gyorsnak tűnjön
-    const card = document.getElementById(`ticket-card-${reportIndex}`);
-    if(card) card.style.opacity = '0.3'; // Vizuális visszajelzés, hogy dolgozunk
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'UPDATE_TICKET_STATUS', 
-                originalIndex: reportIndex, 
-                newStatus: 'Lezárva (Elvetve)'
-            })
-        });
-        
-        if (response.ok) {
-            // Ha sikeres, végleg töröljük a DOM-ból
-            if(card) card.remove();
-            showSuccess("Jelentés elvetve.");
-            
-            // Ha üres lett a lista, írjuk ki, hogy nincs több
-            if(document.getElementById('moderationList').children.length === 0) {
-                 document.getElementById('moderationList').innerHTML = '<p class="no-results">Nincs több jelentés. 🕊️</p>';
-            }
-        } else {
-            if(card) card.style.opacity = '1'; // Ha hiba, visszaállítjuk
-            showError("Hiba történt.");
-        }
-    } catch (e) {
-        if(card) card.style.opacity = '1';
-        console.error(e);
-    }
-}
-
-// 3. Figyelmeztetés javítása (Azonnali eltüntetés)
-window.warnUser = async function(email, reportIndex) {
-    if(!confirm(`Biztosan figyelmeztetést adsz neki: ${email}?`)) return;
-
-    const card = document.getElementById(`ticket-card-${reportIndex}`);
-    if(card) card.style.opacity = '0.3';
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ 
-                action: 'WARN_USER', 
-                targetEmail: email,
-                reportIndex: reportIndex
-            })
-        });
-        
-        const res = await response.json();
-        if (response.ok) {
-            if(card) card.remove(); // Töröljük a kártyát
-            alert(res.message); // Kiírjuk az infót (pl. "Felhasználó kitiltva")
-            
-            if(document.getElementById('moderationList').children.length === 0) {
-                 document.getElementById('moderationList').innerHTML = '<p class="no-results">Nincs több jelentés. 🕊️</p>';
-            }
-        } else {
-            if(card) card.style.opacity = '1';
-            showError("Hiba történt.");
-        }
-    } catch (e) { 
-        if(card) card.style.opacity = '1';
-        showError(e.message); 
-    }
-}
-    // js.js - Fájl vége
-
-// === DOKUMENTUM MEGJELENÍTŐ (ÁSZF / ADATVÉDELEM) ===
-
-function openDocumentModal(url, title) {
-    const modal = document.getElementById('documentModal');
-    const frame = document.getElementById('documentFrame');
-    const titleEl = document.getElementById('documentTitle');
-    const loader = document.getElementById('docLoader');
-
-    if (!modal || !frame) return;
-
-    // Cím beállítása
-    titleEl.textContent = title;
-    
-    // Loader megjelenítése, iframe elrejtése amíg tölt
-    if(loader) loader.style.display = 'block';
-    
-    // Iframe betöltése
-    frame.src = url;
-    
-    // Ha betöltött, eltüntetjük a loadert
-    frame.onload = function() {
-        if(loader) loader.style.display = 'none';
-    };
-
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden'; // Háttér görgetés tiltása
-}
-
-function closeDocumentModal() {
-    const modal = document.getElementById('documentModal');
-    const frame = document.getElementById('documentFrame');
-    
-    if (modal) {
-        modal.classList.remove('active');
-        document.body.style.overflow = 'auto';
-        
-        // Kis késleltetéssel ürítjük az iframe-et, hogy ne villanjon
-        setTimeout(() => {
-            if(frame) frame.src = 'about:blank';
-        }, 300);
-    }
-}
-
-// Globális elérés biztosítása (hogy a HTML gombok lássák)
-window.openDocumentModal = openDocumentModal;
-window.closeDocumentModal = closeDocumentModal;
-
-    // === SZAVAZÁS KEZELÉSE (UPVOTE) ===
-window.handleVote = async function(type, index, buttonElement) {
-    // UI Frissítése azonnal (Optimistic UI)
-    const countEl = buttonElement.nextElementSibling;
-    let currentCount = parseInt(countEl.textContent);
-    const isActive = buttonElement.classList.contains('active');
-
-    if (isActive) {
-        // Visszavonás
-        currentCount = Math.max(0, currentCount - 1);
-        buttonElement.classList.remove('active');
-    } else {
-        // Hozzáadás
-        currentCount++;
-        buttonElement.classList.add('active');
-        
-        // Konfetti effekt (ha be van töltve a könyvtár)
-        if (typeof confetti === 'function') {
-            const rect = buttonElement.getBoundingClientRect();
-            // Pozícionáljuk a gombhoz
-            const x = (rect.left + rect.width / 2) / window.innerWidth;
-            const y = (rect.top + rect.height / 2) / window.innerHeight;
-            
-            confetti({
-                particleCount: 20,
-                spread: 40,
-                origin: { x: x, y: y },
-                colors: ['#ff4500', '#ffd700'],
-                disableForReducedMotion: true,
-                scalar: 0.6 // Kisebb konfettik
-            });
-        }
-    }
-    countEl.textContent = currentCount;
-
-    try {
-        const response = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${localStorage.getItem('userToken')}`
-            },
-            body: JSON.stringify({ 
-                action: 'VOTE_CONTENT', 
-                type: type, // 'idea' vagy 'recommendation'
-                index: index,
-                isUpvote: !isActive
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error("Hiba a szavazáskor");
-        }
-        
-    } catch (error) {
-        console.error(error);
-        showError("Nem sikerült elmenteni a szavazatot.");
-        // Visszaállítás hiba esetén
-        countEl.textContent = isActive ? currentCount + 1 : currentCount - 1;
-        buttonElement.classList.toggle('active');
-    }
-}
-    // ======================================================
-// === MIT IGYAK MA (ROULETTE) PRO LOGIKA ===
-// ======================================================
-
-let rouletteInterval;
-let isSpinning = false;
-let currentPool = []; // Itt tároljuk az aktuálisan szűrt listát
-
-// 1. Modal megnyitása és inicializálás
-window.openRandomPickerModal = function() {
-    const fabContainer = document.getElementById('fabContainer');
-    if(fabContainer) fabContainer.classList.remove('active');
-
-    // UI Reset
-    document.getElementById('rouletteText').textContent = "❓";
-    document.getElementById('rouletteText').className = "roulette-text";
-    document.getElementById('winnerDetails').style.opacity = '0';
-    document.getElementById('winnerDetails').style.height = '0';
-    
-    // Alaphelyzetbe állítás
-    document.getElementById('pickerTypeFilter').value = 'all';
-    document.getElementById('pickerScoreFilter').value = '0';
-    
-    // Szűrők feltöltése és Statisztika frissítése
-    populatePickerFilters(); // Helyszínek és kategóriák betöltése
-    updateRouletteStats();   // Pool kiszámolása
-
-    document.getElementById('randomPickerModal').classList.add('active');
-}
-
-// 2. Modal bezárása
-window.closeRandomPickerModal = function() {
-    if (isSpinning) return;
-    document.getElementById('randomPickerModal').classList.remove('active');
-}
-
-// 3. Dinamikus listák feltöltése (Helyszínek, Kategóriák)
-function populatePickerFilters() {
-    const type = document.getElementById('pickerTypeFilter').value;
-    const catSelect = document.getElementById('pickerCategoryFilter');
-    const locSelect = document.getElementById('pickerLocationFilter');
-    
-    // Jelenlegi kiválasztás mentése (ha van)
-    const savedCat = catSelect.value;
-    const savedLoc = locSelect.value;
-
-    // Reset
-    catSelect.innerHTML = '<option value="all">Bármilyen fajta</option>';
-    locSelect.innerHTML = '<option value="all">Bárhol</option>';
-
-    // Adatok gyűjtése
-    let tempPool = [];
-    if (type === 'all' || type === 'beer') tempPool = tempPool.concat(currentUserBeers || []);
-    if (type === 'all' || type === 'drink') tempPool = tempPool.concat(currentUserDrinks || []);
-
-    // Egyedi értékek kigyűjtése
-    const categories = new Set();
-    const locations = new Set();
-
-    tempPool.forEach(item => {
-        // Kategória logika: Sörnél 'type', Italnál 'category' a fő jellemző
-        if (item.beerName) categories.add(item.type); // Sör típus
-        if (item.drinkName) categories.add(item.category); // Ital kategória
-        
-        if (item.location) locations.add(item.location);
+        secretClickTimer = setTimeout(() => (secretClicks = 0), 1000);
     });
+    $('modalClose').addEventListener('click', closeAdminModal);
+    closeOnBackdropClick('adminModal', closeAdminModal);
 
-    // Feltöltés ABC sorrendben
-    Array.from(categories).sort().forEach(cat => {
-        catSelect.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`);
+    // ============================================================
+    // INDÍTÁS: ESEMÉNYKEZELŐK EGYSZERI BEKÖTÉSE
+    // ============================================================
+
+    Object.entries({
+        adminForm: handleAdminLogin,
+        loginForm: handleGuestLogin,
+        verify2FALoginForm: handle2FALogin,
+        registerForm: handleGuestRegister,
+        forgotPasswordForm: handleForgotPassword,
+        changePasswordForm: handleChangePassword,
+        submitIdeaForm: handleIdeaSubmit
+    }).forEach(([formId, handler]) => $(formId).addEventListener('submit', handler));
+
+    // A belépés azonnal megszűnik, a felület az átúszás közepén vált
+    function logOut() {
+        localStorage.removeItem('userToken');
+        localStorage.removeItem('userData');
+        SorUi.wipe(switchToGuestView);
+    }
+    $('logoutBtn').addEventListener('click', logOut);
+    $('userLogoutBtn').addEventListener('click', logOut);
+    $('refreshBtn').addEventListener('click', loadAdminData);
+    $('deleteUserBtn').addEventListener('click', openDeleteAccountModal);
+    $('statsScopeFilter').addEventListener('change', updateMyStatistics);
+
+    initTabs(userView);
+    initTabs(adminView);
+    Object.keys(COLLECTIONS).forEach((kind) => {
+        initAddForm(kind);
+        initEditForm(kind);
+        initTableSorting(kind);
+        initUserSearch(kind);
     });
-    
-    Array.from(locations).sort().forEach(loc => {
-        locSelect.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(loc)}">${escapeHtml(loc)}</option>`);
-    });
+    initUserRecap();
+    initAdminRecap();
+    initAdminSearch();
+    initAdminStatTabs();
+    SorUi.initTilt(document.body, '.brew');
+    ['Beer', 'Drink'].forEach((kind) => closeOnBackdropClick(`view${kind}Modal`, window[`closeView${kind}Modal`]));
 
-    // Visszaállítás, ha még létezik az opció
-    if (Array.from(catSelect.options).some(o => o.value === savedCat)) catSelect.value = savedCat;
-    if (Array.from(locSelect.options).some(o => o.value === savedLoc)) locSelect.value = savedLoc;
-}
-
-// 4. Ha változik a Típus (Sör/Ital), újra kell tölteni a kategóriákat
-window.handlePickerTypeChange = function() {
-    // Reseteljük a kategóriát "all"-ra, mert a sör kategóriák nem érvényesek italnál
-    document.getElementById('pickerCategoryFilter').value = 'all';
-    populatePickerFilters();
-    updateRouletteStats();
-}
-
-// 5. Statisztika Frissítése és Pool Kiszámolása (Ez fut minden változáskor)
-window.updateRouletteStats = function() {
-    const typeFilter = document.getElementById('pickerTypeFilter').value;
-    const scoreFilter = parseFloat(document.getElementById('pickerScoreFilter').value);
-    const catFilter = document.getElementById('pickerCategoryFilter').value;
-    const locFilter = document.getElementById('pickerLocationFilter').value;
-
-    let pool = [];
-
-    // 1. Alaphalmaz
-    if (typeFilter === 'all' || typeFilter === 'beer') {
-        pool = pool.concat(currentUserBeers.map(b => ({...b, _source: 'Sör', _cat: b.type})));
-    }
-    if (typeFilter === 'all' || typeFilter === 'drink') {
-        pool = pool.concat(currentUserDrinks.map(d => ({...d, _source: 'Ital', _cat: d.category})));
-    }
-
-    // 2. Szűrés
-    currentPool = pool.filter(item => {
-        // Pontszám
-        const score = parseFloat(item.avg.toString().replace(',', '.')) || 0;
-        if (score < scoreFilter) return false;
-
-        // Kategória
-        if (catFilter !== 'all' && item._cat !== catFilter) return false;
-
-        // Helyszín
-        if (locFilter !== 'all' && item.location !== locFilter) return false;
-
-        return true;
-    });
-
-    // 3. UI Frissítése
-    const countEl = document.getElementById('poolCountDisplay');
-    const avgEl = document.getElementById('poolAvgDisplay');
-    const spinBtn = document.getElementById('spinBtn');
-
-    countEl.textContent = `${currentPool.length} db`;
-    
-    if (currentPool.length > 0) {
-        const totalAvg = currentPool.reduce((sum, item) => sum + (parseFloat(item.avg.toString().replace(',', '.')) || 0), 0);
-        avgEl.textContent = (totalAvg / currentPool.length).toFixed(2);
-        
-        spinBtn.disabled = false;
-        spinBtn.style.opacity = '1';
-        spinBtn.innerHTML = 'PÖRGETÉS! 🎰';
-    } else {
-        avgEl.textContent = '0.0';
-        spinBtn.disabled = true;
-        spinBtn.style.opacity = '0.5';
-        spinBtn.innerHTML = 'NINCS TALÁLAT 🚫';
-    }
-}
-
-// 6. PÖRGETÉS INDÍTÁSA
-window.startRoulette = function() {
-    if (isSpinning) return;
-    if (currentPool.length === 0) return;
-
-    // --- ANIMÁCIÓ KEZDÉSE ---
-    isSpinning = true;
-    const textEl = document.getElementById('rouletteText');
-    const spinBtn = document.getElementById('spinBtn');
-    const detailsDiv = document.getElementById('winnerDetails');
-    
-    // UI letiltása
-    spinBtn.disabled = true;
-    spinBtn.textContent = "PÖRGÉS... 🎰";
-    document.querySelectorAll('.picker-filter-grid select').forEach(s => s.disabled = true);
-    
-    textEl.className = "roulette-text blur";
-    detailsDiv.style.opacity = '0';
-    detailsDiv.style.height = '0';
-
-    let counter = 0;
-    const totalSpins = 30 + Math.floor(Math.random() * 10); // Véletlenszerű hossz
-    let speed = 50;
-
-    function spinLoop() {
-        // Véletlenszerű elem a SZŰRT poolból
-        const randomItem = currentPool[Math.floor(Math.random() * currentPool.length)];
-        const name = randomItem.beerName || randomItem.drinkName;
-        textEl.textContent = name;
-
-        counter++;
-
-        if (counter < totalSpins) {
-            // Exponenciális lassulás
-            if (counter > totalSpins - 5) speed += 100;
-            else if (counter > totalSpins - 10) speed += 40;
-            else if (counter > totalSpins - 20) speed += 10;
-            
-            setTimeout(spinLoop, speed);
-        } else {
-            finalizeWinner(randomItem);
-        }
-    }
-
-    spinLoop();
-}
-
-function finalizeWinner(item) {
-    const textEl = document.getElementById('rouletteText');
-    const spinBtn = document.getElementById('spinBtn');
-    const detailsDiv = document.getElementById('winnerDetails');
-    const typeEl = document.getElementById('winnerType');
-    const scoreEl = document.getElementById('winnerScore');
-    const locEl = document.getElementById('winnerLoc');
-
-    // Név beállítása
-    const name = item.beerName || item.drinkName;
-    const score = item.avg;
-    const source = item._source || 'Tétel';
-    const subType = item.type || item.category || '';
-    const location = item.location || 'Ismeretlen hely';
-
-    textEl.textContent = name;
-    textEl.className = "roulette-text winner"; 
-
-    // Részletek megjelenítése
-    typeEl.textContent = `${source} • ${subType}`;
-    scoreEl.textContent = `${score} pont ⭐`;
-    locEl.textContent = `📍 ${location}`;
-    
-    detailsDiv.style.height = 'auto';
-    detailsDiv.style.opacity = '1';
-
-    // Konfetti
-    if (typeof confetti === 'function') {
-        confetti({
-            particleCount: 150,
-            spread: 70,
-            origin: { y: 0.6 },
-            colors: ['#8a73ff', '#ffd700', '#ffffff']
-        });
-    }
-
-    // Reset UI
-    isSpinning = false;
-    spinBtn.disabled = false;
-    spinBtn.textContent = "ÚJRA PÖRGETÉS 🔄";
-    document.querySelectorAll('.picker-filter-grid select').forEach(s => s.disabled = false);
-}
-    window.addEventListener('offline', () => {
-    showError('Már nem vagy az internetre csatlakoztatva! (Offline mód)');
-    document.body.style.filter = 'grayscale(0.5)'; // Kicsit szürkítjük az oldalt
-});
-
-window.addEventListener('online', () => {
-    showSuccess('Újra online vagy! 🌐');
-    document.body.style.filter = 'grayscale(0)';
-    loadUserData();
-    
-});
-    // === PWA TELEPÍTÉS KEZELÉSE (BEÁLLÍTÁSOKBA MOZGATVA) ===
-let deferredPrompt;
-const installContainer = document.getElementById('pwaInstallContainer');
-const installBtn = document.getElementById('installPwaSettingsBtn');
-
-// 1. Elkapjuk a telepítési eseményt (ha a böngésző engedi)
-window.addEventListener('beforeinstallprompt', (e) => {
-    // Megakadályozzuk az automatikus mini-infobar megjelenését mobilon
-    e.preventDefault();
-    // Elmentjük az eseményt későbbre
-    deferredPrompt = e;
-    
-    // Megjelenítjük a gombot a beállításokban
-    if (installContainer) {
-        // Fontos: flex-re állítjuk, hogy illeszkedjen a többi setting-itemhez
-        installContainer.style.display = 'flex'; 
-        console.log('PWA telepítés elérhető, gomb megjelenítve.');
-    }
-});
-
-// 2. Gombnyomás kezelése
-if (installBtn) {
-    installBtn.addEventListener('click', async () => {
-        if (deferredPrompt) {
-            // Feldobjuk a natív telepítő ablakot
-            deferredPrompt.prompt();
-            
-            // Megvárjuk a felhasználó döntését
-            const { outcome } = await deferredPrompt.userChoice;
-            console.log(`Telepítés eredménye: ${outcome}`);
-            
-            // Ha elfogadta, vagy elutasította, töröljük a promptot (csak egyszer használható)
-            deferredPrompt = null;
-            
-            // Ha telepítette, elrejthetjük a gombot
-            if (outcome === 'accepted') {
-                installContainer.style.display = 'none';
-            }
-        }
-    });
-}
-
-// 3. Ha sikeresen feltelepült az app
-window.addEventListener('appinstalled', () => {
-    if (installContainer) {
-        installContainer.style.display = 'none';
-    }
-    deferredPrompt = null;
-    console.log('PWA sikeresen telepítve!');
-    showSuccess('Az alkalmazás sikeresen telepítve! 🎉');
-});
-
-    async function loadConsumptionData() {
-    try {
-        const res = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({ action: 'GET_CONSUMPTIONS' })
-        });
-        
-        if (res.ok) {
-            const data = await res.json();
-            currentConsMap = data.map || {};      // ✅ .map kell most
-            currentConsEntries = data.entries || []; // ✅ ÚJ globális változó
-        }
-    } catch(e) {
-        currentConsMap = {};
-        currentConsEntries = [];
-    }
-}
-    // ===== FOGYASZTÁS NAPLÓ =====
-let consSelectedBeer = null;
-let consQty = 1;
-let consTodayGlasses = 0;
-let consTodayDl = 0;
-
-async function loadConsBeerList() {
-    const listEl = document.getElementById('consBeerList');
-    if (!listEl) return;
-
-    // Fogyasztási előzmények lekérése
-    try {
-    const res = await fetch('/api/sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-        body: JSON.stringify({ action: 'GET_CONSUMPTIONS' })
-    });
-    const data = await res.json();
-    currentConsMap = data.map || {};
-    currentConsEntries = data.entries || [];
-} catch(e) {
-    currentConsMap = {};
-    currentConsEntries = [];
-}
-
-    const beers = currentUserBeers;
-    if (!beers || beers.length === 0) {
-        listEl.innerHTML = '<p style="color:#777;font-size:0.85rem;text-align:center;padding:20px;">Még nincsenek értékelt söreid.</p>';
-        return;
-    }
-
-    const maxCount = Math.max(...Object.values(currentConsMap).map(c => c.count), 1);
-    listEl.innerHTML = '';
-
-    beers.forEach(b => {
-        const cons = currentConsMap[b.id] || { count: 0, totalDl: 0 };
-        const isHigh = cons.count >= 4;
-        const fillPct = Math.round(cons.count / maxCount * 100);
-
-        const bubbleStyle = cons.count === 0
-            ? 'color:#555;background:rgba(255,255,255,0.05);border-color:rgba(255,255,255,0.1);'
-            : isHigh
-                ? 'color:#f0a500;background:rgba(243,156,18,0.15);border-color:rgba(243,156,18,0.4);'
-                : 'color:#00d4aa;background:rgba(0,176,155,0.15);border-color:rgba(0,176,155,0.35);';
-
-        const row = document.createElement('div');
-        row.id = 'consRow-' + b.id;
-        row.style.cssText = 'display:flex;align-items:center;gap:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:10px 12px;cursor:pointer;transition:all 0.25s;margin-bottom:6px;';
-        row.innerHTML = `
-            <span style="font-size:1.3rem;">🍺</span>
-            <div style="flex:1;min-width:0;">
-                <div style="font-size:0.85rem;font-weight:600;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(b.beerName)}</div>
-                <div style="font-size:0.75rem;color:#666;">${escapeHtml(b.type || '')} · ${b.beerPercentage || 0}%</div>
-            </div>
-            <div style="background:linear-gradient(135deg,#667eea,#764ba2);color:#fff;font-size:0.75rem;font-weight:700;padding:2px 8px;border-radius:8px;">${b.avg?.toFixed ? b.avg.toFixed(1) : b.avg || '–'}</div>
-            <div style="display:flex;flex-direction:column;align-items:center;gap:2px;min-width:52px;">
-                <div id="consBubble-${b.id}" style="font-size:0.7rem;font-weight:700;padding:2px 7px;border-radius:8px;border:1px solid;white-space:nowrap;${bubbleStyle}">${cons.count === 0 ? '—' : cons.count + 'x'}</div>
-                <div style="width:44px;height:3px;background:rgba(255,255,255,0.07);border-radius:2px;overflow:hidden;">
-                    <div id="consFill-${b.id}" style="height:100%;border-radius:2px;background:linear-gradient(90deg,#00b09b,#96c93d);width:${fillPct}%;transition:width 0.6s;"></div>
-                </div>
-                <div id="consDl-${b.id}" style="font-size:0.65rem;color:${cons.totalDl > 0 ? '#00b09b' : '#555'};">${cons.totalDl > 0 ? cons.totalDl + ' dl' : ''}</div>
-            </div>`;
-        row.onmouseenter = () => { if (consSelectedBeer?.id !== b.id) row.style.background = 'rgba(138,115,255,0.1)'; };
-        row.onmouseleave = () => { if (consSelectedBeer?.id !== b.id) row.style.background = 'rgba(255,255,255,0.04)'; };
-        row.onclick = () => consSelectBeer(b, row);
-        listEl.appendChild(row);
-    });
-}
-
-function consSelectBeer(b, row) {
-    consSelectedBeer = b;
-    document.querySelectorAll('#consBeerList > div').forEach(r => {
-        r.style.background = 'rgba(255,255,255,0.04)';
-        r.style.borderColor = 'rgba(255,255,255,0.08)';
-    });
-    row.style.background = 'rgba(138,115,255,0.18)';
-    row.style.borderColor = 'rgba(138,115,255,0.5)';
-    document.getElementById('consSelName').textContent = b.beerName;
-    document.getElementById('consSelectedPanel').style.display = 'block';
-    consUpdateTotal();
-}
-
-window.consChangeQty = function(d) {
-    consQty = Math.max(1, Math.min(10, consQty + d));
-    document.getElementById('consQtyVal').textContent = consQty;
-    consUpdateTotal();
-};
-
-window.consUpdateTotal = function() {
-    const dl = parseInt(document.getElementById('consVolSelect').value) * consQty;
-    document.getElementById('consTotalVol').textContent = `= ${dl} dl`;
-};
-
-window.consLogEntry = async function() {
-    if (!consSelectedBeer) return;
-    const btn = document.querySelector('#consSelectedPanel .auth-btn');
-    setLoading(btn, true);
-
-    const dlPerGlass = parseInt(document.getElementById('consVolSelect').value);
-    const totalDl = dlPerGlass * consQty;
-
-    try {
-        const res = await fetch('/api/sheet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('userToken')}` },
-            body: JSON.stringify({
-                action: 'ADD_CONSUMPTION',
-                beerName: consSelectedBeer.beerName,
-                beerId: consSelectedBeer.id,
-                qty: consQty,
-                dlPerGlass,
-                totalDl,
-                abv: consSelectedBeer.beerPercentage || 0
-            })
-        });
-        if (!res.ok) throw new Error();
-
-        // Mai összesítő frissítése
-        consTodayGlasses += consQty;
-        consTodayDl += totalDl;
-        document.getElementById('consTodayGlasses').textContent = consTodayGlasses;
-        document.getElementById('consTodayDl').textContent = consTodayDl;
-        document.getElementById('consTodayUnits').textContent =
-            (consTodayDl * 0.01 * (consSelectedBeer.beerPercentage || 5) * 0.789).toFixed(1);
-
-        // Bubble élő frissítése (nem kell újratöltés)
-        const bid = consSelectedBeer.id;
-        if (!currentConsMap[bid]) currentConsMap[bid] = { count: 0, totalDl: 0 };
-        currentConsMap[bid].count += consQty;
-        currentConsMap[bid].totalDl += totalDl;
-
-        const newCount = currentConsMap[bid].count;
-        const maxCount = Math.max(...Object.values(currentConsMap).map(c => c.count), 1);
-        const isHigh = newCount >= 4;
-
-        const bubbleEl = document.getElementById('consBubble-' + bid);
-        const fillEl = document.getElementById('consFill-' + bid);
-        const dlEl = document.getElementById('consDl-' + bid);
-
-        if (bubbleEl) {
-            bubbleEl.textContent = newCount + 'x';
-            bubbleEl.style.cssText = `font-size:0.7rem;font-weight:700;padding:2px 7px;border-radius:8px;border:1px solid;white-space:nowrap;${
-                isHigh ? 'color:#f0a500;background:rgba(243,156,18,0.15);border-color:rgba(243,156,18,0.4);'
-                       : 'color:#00d4aa;background:rgba(0,176,155,0.15);border-color:rgba(0,176,155,0.35);'}`;
-        }
-        if (fillEl) fillEl.style.width = Math.round(newCount / maxCount * 100) + '%';
-        if (dlEl) { dlEl.textContent = currentConsMap[bid].totalDl + ' dl'; dlEl.style.color = '#00b09b'; }
-
-        // Többi fill arány frissítése
-        Object.keys(currentConsMap).forEach(id => {
-            if (id !== bid) {
-                const f = document.getElementById('consFill-' + id);
-                if (f) f.style.width = Math.round(currentConsMap[id].count / maxCount * 100) + '%';
-            }
-        });
-
-        consQty = 1;
-        document.getElementById('consQtyVal').textContent = 1;
-        showSuccess('Fogyasztás rögzítve! 🍻');
-    } catch(e) {
-        showError('Hiba a rögzítésnél, próbáld újra.');
-    } finally {
-        setLoading(btn, false);
-    }
-};
-
-window.filterConsList = function() {
-    const q = document.getElementById('consSearchInput').value.toLowerCase();
-    document.querySelectorAll('#consBeerList > div').forEach(row => {
-        const name = row.querySelector('div > div')?.textContent.toLowerCase() || '';
-        row.style.display = name.includes(q) ? 'flex' : 'none';
-    });
-};
+    renderHotkeys();
+    localStorage.removeItem('userTheme'); // a régi színválasztó mentése már nem kell
 });
