@@ -1520,17 +1520,45 @@ document.addEventListener('DOMContentLoaded', () => {
             .join('');
     }
 
-    function suggestionHtml({ text, icon, typeLabel }, searchTerm, isSelected = false) {
+    // picture: ikon vagy pohár · score: csak az italoknál
+    function suggestionHtml({ text, picture, details, score }, searchTerm, isSelected = false) {
         return `
             <div class="suggestion-item ${isSelected ? 'selected' : ''}" data-text="${escapeHtml(text)}">
-                ${SorUi.icon(icon)}
-                <span class="suggestion-text">${highlightSearchTerm(text, searchTerm)}</span>
-                <span class="suggestion-type">${escapeHtml(typeLabel)}</span>
+                ${picture}
+                <span class="suggestion-text">${highlightSearchTerm(text, searchTerm)}<small>${escapeHtml(details)}</small></span>
+                ${score ? `<b>${score}</b>` : ''}
             </div>`;
     }
 
+    const SUGGESTION_LIMIT = 5;
+
+    // A keresőmező alatti lista: elöl, aminek a nevében van a keresett szöveg; egy név csak egyszer
+    function itemSuggestionsHtml(kind, matches, term) {
+        const { nameField, categoryField } = COLLECTIONS[kind];
+        const nameMatches = (item) => matchesTerm(item, [nameField], term);
+        const byName = new Map();
+        [...matches.filter(nameMatches), ...matches.filter((item) => !nameMatches(item))].forEach((item) => {
+            if (!byName.has(item[nameField])) byName.set(item[nameField], item);
+        });
+        const shown = [...byName.values()].slice(0, SUGGESTION_LIMIT);
+        const rows = shown.map((item) => {
+            const average = scoreAverage(item);
+            return suggestionHtml(
+                {
+                    text: item[nameField],
+                    picture: SorUi.glass(average, SorUi.lookOf(item), { still: true }),
+                    details: [item[categoryField], item.location].filter(Boolean).join(', '),
+                    score: formatNumber(average, 1)
+                },
+                term
+            );
+        });
+        const rest = matches.length - shown.length;
+        return rows.join('') + (rest > 0 ? `<p class="suggestion-more">Még ${rest} találat lent a listában</p>` : '');
+    }
+
     function initUserSearch(kind) {
-        const { nameField, categoryField, getItems } = COLLECTIONS[kind];
+        const { getItems } = COLLECTIONS[kind];
         const prefix = `user${capitalize(kind)}`;
         const input = $(`${prefix}SearchInput`);
         const clearBtn = $(`${prefix}ClearSearch`);
@@ -1549,13 +1577,7 @@ document.addEventListener('DOMContentLoaded', () => {
             else infoBox.textContent = `Nincs találat erre: ${term}`;
 
             const hasSuggestions = Boolean(term) && matches.length > 0;
-            if (hasSuggestions) {
-                suggestionsBox.innerHTML = matches
-                    .slice(0, 5)
-                    .map((item) => ({ text: item[nameField], icon: 'find', typeLabel: item[categoryField] }))
-                    .map((suggestion) => suggestionHtml(suggestion, term))
-                    .join('');
-            }
+            if (hasSuggestions) suggestionsBox.innerHTML = itemSuggestionsHtml(kind, matches, term);
             suggestionsBox.style.display = hasSuggestions ? 'block' : 'none';
             renderSortedCollection(kind);
         };
@@ -2036,10 +2058,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const suggestions = new Map();
         if (term) {
             beersData.forEach((beer) => {
-                ADMIN_SUGGESTION_TYPES.forEach(([field, icon, typeLabel]) => {
+                ADMIN_SUGGESTION_TYPES.forEach(([field, icon, details]) => {
                     const text = beer[field];
                     if (!suggestions.has(text) && matchesTerm(beer, [field], term)) {
-                        suggestions.set(text, { text, icon, typeLabel });
+                        suggestions.set(text, { text, picture: SorUi.icon(icon), details });
                     }
                 });
             });
