@@ -1728,6 +1728,15 @@
                         </button>
                     </header>
                     <input type="hidden" id="editBeerIndex" />
+                    <div class="setting-item retaste">
+                        <div class="setting-info">
+                            <h4>Újrakóstoltam</h4>
+                            <p data-retaste-info></p>
+                        </div>
+                        <label class="switch"
+                            ><input type="checkbox" id="editBeerRetaste" aria-label="Újrakóstoltam" /><span class="slider"></span
+                        ></label>
+                    </div>
                     <div class="f2">
                         <div class="input-group">
                             <label for="editBeerName">Név</label
@@ -1759,6 +1768,7 @@
                         <label for="editBeerNotes">Jegyzet</label
                         ><input class="fld" type="text" id="editBeerNotes" placeholder="Milyen volt?" />
                     </div>
+                    <div class="edit-changes" aria-live="polite" hidden></div>
                     <button type="submit" class="btn auth-btn">
                         <span class="btn-text">Módosítások mentése</span><span class="btn-loading"><span class="spinner"></span></span>
                     </button>
@@ -1779,6 +1789,15 @@
                         </button>
                     </header>
                     <input type="hidden" id="editDrinkIndex" />
+                    <div class="setting-item retaste">
+                        <div class="setting-info">
+                            <h4>Újrakóstoltam</h4>
+                            <p data-retaste-info></p>
+                        </div>
+                        <label class="switch"
+                            ><input type="checkbox" id="editDrinkRetaste" aria-label="Újrakóstoltam" /><span class="slider"></span
+                        ></label>
+                    </div>
                     <div class="input-group">
                         <label for="editDrinkName">Név</label
                         ><input class="fld" type="text" id="editDrinkName" placeholder="Pl. Gin tonik" required />
@@ -1816,6 +1835,7 @@
                         <label for="editDrinkNotes">Jegyzet</label
                         ><input class="fld" type="text" id="editDrinkNotes" placeholder="Díszítés, pohár, hangulat" />
                     </div>
+                    <div class="edit-changes" aria-live="polite" hidden></div>
                     <button type="submit" class="btn auth-btn">
                         <span class="btn-text">Módosítások mentése</span><span class="btn-loading"><span class="spinner"></span></span>
                     </button>
@@ -1850,21 +1870,30 @@
                             <dd id="viewBeerDate"></dd>
                         </div>
                     </dl>
-                    <div class="input-group">
-                        <label for="viewBeerCompare">Hasonlítsd össze ezzel</label
-                        ><select class="fld" id="viewBeerCompare"></select>
+                    <div class="seg view-tabs" role="group" aria-label="Az adatlap részei">
+                        <button type="button" data-view-tab="scores" aria-pressed="true">Értékelés</button
+                        ><button type="button" data-view-tab="history" aria-pressed="false">Előzmények</button>
                     </div>
-                    <div class="view-scores" id="viewBeerScores"></div>
-                    <p class="view-total">
-                        <span>Összpontszám <b id="viewBeerTotal">0</b></span
-                        ><span>Átlag <b id="viewBeerAvg">0</b></span>
-                    </p>
-                    <div id="viewBeerNotesSection" style="display: none">
-                        <h3>Jegyzet</h3>
-                        <p id="viewBeerNotes" class="view-notes"></p>
+                    <div data-view-pane="scores">
+                        <div class="input-group">
+                            <label for="viewBeerCompare">Hasonlítsd össze ezzel</label
+                            ><select class="fld" id="viewBeerCompare"></select>
+                        </div>
+                        <div class="view-scores" id="viewBeerScores"></div>
+                        <p class="view-total">
+                            <span>Összpontszám <b id="viewBeerTotal">0</b></span
+                            ><span>Átlag <b id="viewBeerAvg">0</b></span>
+                        </p>
+                        <div id="viewBeerNotesSection" style="display: none">
+                            <h3>Jegyzet</h3>
+                            <p id="viewBeerNotes" class="view-notes"></p>
+                        </div>
                     </div>
+                    <section data-view-pane="history" aria-label="Előzmények" hidden></section>
                     <div class="row">
-                        <button type="button" class="btn" data-view-action="edit" data-kind="beer">
+                        <button type="button" class="btn" data-view-action="taste" data-kind="beer">
+                            <svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Újrakóstoltam</button
+                        ><button type="button" class="btn g" data-view-action="edit" data-kind="beer">
                             <svg class="ic" aria-hidden="true"><use href="#i-edit"></use></svg>Szerkesztés</button
                         ><button type="button" class="btn g" data-view-action="delete" data-kind="beer">
                             <svg class="ic" aria-hidden="true"><use href="#i-trash"></use></svg>Törlés
@@ -1901,21 +1930,30 @@
                             <dd id="viewDrinkDate"></dd>
                         </div>
                     </dl>
-                    <div class="input-group">
-                        <label for="viewDrinkCompare">Hasonlítsd össze ezzel</label
-                        ><select class="fld" id="viewDrinkCompare"></select>
+                    <div class="seg view-tabs" role="group" aria-label="Az adatlap részei">
+                        <button type="button" data-view-tab="scores" aria-pressed="true">Értékelés</button
+                        ><button type="button" data-view-tab="history" aria-pressed="false">Előzmények</button>
                     </div>
-                    <div class="view-scores" id="viewDrinkScores"></div>
-                    <p class="view-total">
-                        <span>Összpontszám <b id="viewDrinkTotal">0</b></span
-                        ><span>Átlag <b id="viewDrinkAvg">0</b></span>
-                    </p>
-                    <div id="viewDrinkNotesSection" style="display: none">
-                        <h3>Jegyzet</h3>
-                        <p id="viewDrinkNotes" class="view-notes"></p>
+                    <div data-view-pane="scores">
+                        <div class="input-group">
+                            <label for="viewDrinkCompare">Hasonlítsd össze ezzel</label
+                            ><select class="fld" id="viewDrinkCompare"></select>
+                        </div>
+                        <div class="view-scores" id="viewDrinkScores"></div>
+                        <p class="view-total">
+                            <span>Összpontszám <b id="viewDrinkTotal">0</b></span
+                            ><span>Átlag <b id="viewDrinkAvg">0</b></span>
+                        </p>
+                        <div id="viewDrinkNotesSection" style="display: none">
+                            <h3>Jegyzet</h3>
+                            <p id="viewDrinkNotes" class="view-notes"></p>
+                        </div>
                     </div>
+                    <section data-view-pane="history" aria-label="Előzmények" hidden></section>
                     <div class="row">
-                        <button type="button" class="btn" data-view-action="edit" data-kind="drink">
+                        <button type="button" class="btn" data-view-action="taste" data-kind="drink">
+                            <svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Újrakóstoltam</button
+                        ><button type="button" class="btn g" data-view-action="edit" data-kind="drink">
                             <svg class="ic" aria-hidden="true"><use href="#i-edit"></use></svg>Szerkesztés</button
                         ><button type="button" class="btn g" data-view-action="delete" data-kind="drink">
                             <svg class="ic" aria-hidden="true"><use href="#i-trash"></use></svg>Törlés
@@ -2610,6 +2648,7 @@
         <script src="ui.js"></script>
         <script src="types.js"></script>
         <script src="rating.js"></script>
+        <script src="history.js"></script>
         <script src="offline.js"></script>
         <script src="js.js"></script>
         <script src="beerpong.js"></script>
