@@ -1,4 +1,4 @@
-const CACHE_NAME        = 'beer-app-v39';
+const CACHE_NAME        = 'beer-app-v40';
 const API_CACHE_NAME    = 'beer-api-cache-v3';
 const SYNC_QUEUE_DB     = 'beer-sync-queue';
 const SYNC_TAG          = 'beer-sync-offline';
@@ -21,9 +21,9 @@ const STATIC_ASSETS = [
   '/js.js',
   '/landing.js',
   '/offline.js',
-  '/pong-core.js',
-  '/pong-data.js',
-  '/pong-match.js',
+  '/beerpong-core.js',
+  '/beerpong-data.js',
+  '/beerpong-match.js',
   '/beerpong.js',
   '/easter_egg.js',
   '/logo.png',
