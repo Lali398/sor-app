@@ -119,11 +119,20 @@ document.addEventListener('DOMContentLoaded', () => {
         return toast;
     }
     window.showToast = (message, { type = 'info' } = {}) => showNotification(message, type); // az offline.js is ezt használja
-    function showNotification(message, type = 'info') {
-        showToast(`${SorUi.icon(TOAST_ICONS[type])}<span>${escapeHtml(message)}</span>`, { type });
+    // action: { label, run } – gomb az üzenetben, például visszavonáshoz
+    function showNotification(message, type = 'info', action = null) {
+        const button = action ? `<button type="button">${action.label}</button>` : '';
+        const toast = showToast(`${SorUi.icon(TOAST_ICONS[type])}<span>${escapeHtml(message)}</span>${button}`, {
+            type,
+            duration: action ? 8000 : 3500
+        });
+        toast.querySelector('button')?.addEventListener('click', () => {
+            toast.remove();
+            action.run();
+        });
     }
     const showError = (message) => showNotification(message, 'error');
-    const showSuccess = (message) => showNotification(message, 'success');
+    const showSuccess = (message, action) => showNotification(message, 'success', action);
 
     // --- Gombok töltés közbeni állapota ---
     function setLoading(button, isLoading) {
@@ -468,6 +477,7 @@ document.addEventListener('DOMContentLoaded', () => {
         e.preventDefault();
         const password = $('registerPassword').value;
 
+        if (!community.isRegisterNameReady()) return undefined;
         const brokenRule = PASSWORD_RULES.find(([isValid]) => !isValid(password));
         if (brokenRule) return showError(brokenRule[1]);
         if (password !== $('registerPasswordConfirm').value) return showError('A két jelszó nem egyezik!');
@@ -479,9 +489,15 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const result = await api(
                 'REGISTER_USER',
-                { name: $('registerName').value, email: $('registerEmail').value, password },
+                {
+                    name: $('registerName').value,
+                    username: $('registerUsername').value.trim(),
+                    email: $('registerEmail').value,
+                    password
+                },
                 { auth: false }
             );
+            localStorage.setItem(POLICY_KEY, 'true'); // a mostani szabályzatokat épp most fogadta el
             registerCard.classList.remove('active');
             if (result.recoveryCode) {
                 $('newRecoveryCodeDisplay').textContent = result.recoveryCode;
@@ -821,6 +837,7 @@ document.addEventListener('DOMContentLoaded', () => {
         $('userWelcomeMessage').textContent = ''; // a rang jelvényt is eltávolítja
         $('liveSearchInput').value = '';
         hideSearchSuggestions();
+        community.reset();
 
         showView(guestView);
     }
@@ -835,6 +852,12 @@ document.addEventListener('DOMContentLoaded', () => {
         initViewSettings();
         updateSettingsUI();
         openTab(userView, 'user-beers-content');
+        // Felhasználónév nélkül nem lehet továbbmenni, addig semmit nem töltünk be
+        if (getUserData()?.username) startUserSession();
+        else community.askName(startUserSession);
+    }
+
+    function startUserSession() {
         if (navigator.onLine) {
             ['userBeerCards', 'userDrinkCards'].forEach(
                 (id) => ($(id).innerHTML = '<div class="recap-spinner"></div>')
@@ -862,6 +885,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // A fülekhez tartozó adatokat csak megnyitáskor töltjük be
     const TAB_LOADERS = {
+        'user-community-content': () => community.loadFeed(),
+        'user-notices-content': () => community.loadNotices(),
+        'user-account-content': () => community.loadFriends(),
         'user-ideas-content': loadUserIdeas,
         'user-recommendations-content': loadRecommendations,
         'user-consumption-content': loadConsBeerList,
@@ -879,7 +905,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const isActive = button.dataset.tabContent === paneId;
             button.classList.toggle('active', isActive);
             button.toggleAttribute('aria-current', isActive);
-            if (isActive) view.querySelector('.page-title').textContent = button.textContent.trim();
+            if (isActive) view.querySelector('.page-title').textContent = button.querySelector('.label').textContent;
         });
         view.querySelectorAll('[data-tab-link]').forEach((button) => {
             if (button.dataset.tabLink === paneId) button.setAttribute('aria-current', 'page');
@@ -892,6 +918,9 @@ document.addEventListener('DOMContentLoaded', () => {
             $('userWelcomeMessage').hidden = !isHome; // a köszönés csak a Söreim oldal címe
             view.querySelector('.page-title').hidden = isHome;
             view.classList.toggle('dr', paneId === 'user-drinks-content'); // az italok saját színei
+            const isCommunity = paneId === 'user-community-content'; // ott a megosztásaim számai látszanak
+            $('communityFigures').hidden = !isCommunity;
+            userHeader.querySelector('.fig').hidden = isCommunity;
         }
         TAB_LOADERS[paneId]?.();
     }
@@ -1053,13 +1082,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // Széria, eredmények, rang és beállítások frissítése a felhőből
+    // Széria, eredmények, rang, beállítások, megosztások és olvasatlan értesítések frissítése a felhőből
+    let refreshedAt = 0;
     async function refreshUserData() {
+        refreshedAt = Date.now();
         try {
-            const { streak, achievements, badge, settings } = await api('REFRESH_USER_DATA');
+            const { username, streak, achievements, badge, settings, unread, shares } = await api('REFRESH_USER_DATA');
             const userData = getUserData();
             if (!userData) return; // közben kijelentkezett
-            patchUserData({ streak, achievements, badge, ...(settings && { settings }) });
+            patchUserData({ username, streak, achievements, badge, ...(settings && { settings }) });
+            community.setAccount({ username, unread, shares });
             applyCloudSettings(settings, userData.email);
             updateStreakDisplay();
             updateHeaderBadge();
@@ -1069,6 +1101,14 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Hiba az adatok frissítésekor:', error);
         }
     }
+
+    // Ha az app egy ideig a háttérben volt, visszatéréskor frissül az értesítések száma is
+    const REFRESH_AFTER_MS = 5 * 60_000;
+    document.addEventListener('visibilitychange', () => {
+        const isInside = userView.style.display === 'block' && !userView.inert;
+        if (document.hidden || !isInside || !navigator.onLine) return;
+        if (Date.now() - refreshedAt > REFRESH_AFTER_MS) refreshUserData();
+    });
 
     async function loadConsumptionData() {
         try {
@@ -1225,13 +1265,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const fromView = edited[kind]?.fromView;
             setLoading(submitBtn, true);
             try {
-                const { isNewVersion = true } = await api(editAction, {
+                const { isNewVersion = true, isShared } = await api(editAction, {
                     index,
                     ...readItemForm(kind, prefix),
                     how: isTasting ? 'taste' : 'fix'
                 });
+                community.forget();
+                const saved = isTasting ? 'Az új kóstolás elmentve' : `${label} sikeresen módosítva`;
                 if (!isNewVersion) showNotification(NOTHING_CHANGED);
-                else showSuccess(isTasting ? 'Az új kóstolás elmentve!' : `${label} sikeresen módosítva!`);
+                else showSuccess(isShared ? `${saved}, a közösségben is.` : `${saved}!`);
                 closeEditModal(kind);
                 await reload();
                 if (fromView) openViewModal(kind, index, isNewVersion ? { tab: 'history', isNew: true } : {});
@@ -1255,6 +1297,19 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     window.closeAddModal = (type) => closeModal(`add${capitalize(type)}Modal`);
 
+    // „Én is ittam”: más megosztásából a név, a típus és az adatok előre kitöltve, a pontokat én adom
+    function rateSameDrink({ kind, name, item }) {
+        const { percentageField } = COLLECTIONS[kind];
+        const typeName = SorTypes.nameOf(kind, item);
+        if (item.details?.like) SorTypes.addOwnType(kind, typeName, item.details.like);
+        rateForms[kind].reset();
+        openAddModal(kind);
+        $(`${kind}Name`).value = name;
+        if (item[percentageField]) $(`${kind}Percentage`).value = item[percentageField];
+        if (kind === 'beer' && item.location) $('beerLocation').value = item.location; // sörnél ez a főzési hely
+        rateForms[kind].pick(typeName);
+    }
+
     // --- Teljes adatlap ---
     const viewGlass = {
         beer: SorUi.vessel(document.querySelector('#viewBeerModal [data-vessel]')),
@@ -1269,6 +1324,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const { kind, viewAction } = button.dataset;
             closeModal(`view${capitalize(kind)}Modal`);
             if (viewAction === 'delete') window[`deleteUser${capitalize(kind)}`](viewed.index);
+            else if (viewAction === 'share') community.openOwn(kind, viewed.index);
             else openEditModal(kind, viewed.index, { isTasting: viewAction === 'taste', fromView: true });
         });
     });
@@ -1399,6 +1455,7 @@ document.addEventListener('DOMContentLoaded', () => {
         button.disabled = true;
         try {
             const { isNewVersion = true } = await api(editAction, { index, ...version.item, how: 'restore' });
+            community.forget();
             if (isNewVersion) showSuccess(`Visszaállítva: ${SorHistory.formatDate(version.at)}`);
             else showNotification('Ez a változat megegyezik a mostanival.');
             await reload();
@@ -1469,8 +1526,16 @@ document.addEventListener('DOMContentLoaded', () => {
         document.querySelector('.streak-container')?.classList.toggle('streak-inactive', !(streak.current > 0));
     }
 
+    // Kikapcsolva a szerver mások elől is elrejti a rangot
+    const showBadgeKey = (email) => `show_badge_${email}`;
+    function isBadgeShown() {
+        const userData = getUserData();
+        return Boolean(userData) && localStorage.getItem(showBadgeKey(userData.email)) !== 'false';
+    }
+    const getShownBadge = () => (isBadgeShown() && getUserData().badge) || '';
+
     function updateHeaderBadge() {
-        const badge = getUserData()?.badge;
+        const badge = getShownBadge();
         const welcome = $('userWelcomeMessage');
         welcome.querySelector('.user-badge-display')?.remove();
         if (!badge) return;
@@ -1499,9 +1564,18 @@ document.addEventListener('DOMContentLoaded', () => {
     // SAJÁT LISTÁK: KIRAJZOLÁS, RENDEZÉS, KERESÉS
     // ============================================================
 
-    const actionButtons = (kind, { originalIndex }) => {
+    // Megosztó gomb: kitöltött, ha a teszt már kint van a közösségben
+    function shareButton(kind, item, className) {
+        const isOut = community.isShared(item);
+        const label = isOut ? 'Megosztás, már kint van a közösségben' : 'Megosztás';
+        return `<button type="button" class="${className} ${isOut ? 'is-out' : ''}" data-com="share" data-kind="${kind}" data-value="${item.originalIndex}" title="${label}" aria-label="${label}">${SorUi.icon('upload')}</button>`;
+    }
+
+    const actionButtons = (kind, item) => {
+        const { originalIndex } = item;
         const Kind = capitalize(kind);
         return `
+            ${shareButton(kind, item, 'icb')}
             <button type="button" class="icb view-btn" onclick="openView${Kind}Modal(${originalIndex})" title="Teljes adat" aria-label="Teljes adat">${SorUi.icon('eye')}</button>
             <button type="button" class="icb edit-btn" onclick="openEdit${Kind}Modal(${originalIndex})" title="Szerkesztés" aria-label="Szerkesztés">${SorUi.icon('edit')}</button>
             <button type="button" class="icb delete-btn-mini" onclick="deleteUser${Kind}(${originalIndex})" title="Törlés" aria-label="Törlés">${SorUi.icon('trash')}</button>`;
@@ -1539,12 +1613,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const place = [item.location || formatDate(item.date, ''), tastings > 1 ? `${tastings} kóstolás` : ''].filter(
             Boolean
         );
+        const shared = community.isShared(item) ? '<br> <b>Kint a közösségben</b>' : '';
         return `
             <article class="brew ${item.originalIndex === newestIndex[kind] ? 'new' : ''}" style="--c: ${SorUi.tintOf(look)}">
                 <button type="button" class="view-btn" onclick="openView${capitalize(kind)}Modal(${item.originalIndex})">${escapeHtml(item[nameField])}</button>
-                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(place.join(', '))}</small>
+                <small>${escapeHtml(details.join(', '))}<br> ${escapeHtml(place.join(', '))}${shared}</small>
                 <span class="num">${formatNumber(average, 1)}</span>
                 ${SorUi.glass(average, look)}
+                ${shareButton(kind, item, 'share')}
             </article>`;
     }
 
@@ -3511,14 +3587,17 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    const ideaBadgeHtml = (idea) => (idea.badge ? `<span class="fame-badge">${escapeHtml(idea.badge)}</span>` : '');
+    // Beküldő neve után: a rangja, és hogy a barátom-e
+    const submitterTags = ({ badge, isFriend }) =>
+        (badge ? `<span class="fame-badge">${escapeHtml(badge)}</span>` : '') +
+        (isFriend ? '<span class="mate">Barát</span>' : '');
 
     const ideaDate = ({ date }) => parseBeerDate(date)?.toLocaleDateString('hu-HU') || escapeHtml(date);
 
     const doneIdeaHtml = (idea) => `
         <article class="fame-card">
             <p class="fame-idea">${escapeHtml(idea.idea)}</p>
-            <p class="fame-name">${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}<br>${ideaDate(idea)}</p>
+            <p class="fame-name">${escapeHtml(idea.submitter)}${submitterTags(idea)}<br>${ideaDate(idea)}</p>
         </article>`;
 
     // Szavazógomb + számláló (ötleteknél és ajánlásoknál is)
@@ -3547,7 +3626,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 ${voteHtml('idea', idea.index, idea)}
                 <div class="pending-content">
                     <h4>${escapeHtml(idea.idea)}</h4>
-                    <p>${escapeHtml(idea.submitter)}${ideaBadgeHtml(idea)}, ${ideaDate(idea)}<br>${escapeHtml(idea.status)}</p>
+                    <p>${escapeHtml(idea.submitter)}${submitterTags(idea)}, ${ideaDate(idea)}<br>${escapeHtml(idea.status)}</p>
                 </div>
                 ${actionBtn}
             </article>`;
@@ -4114,7 +4193,6 @@ document.addEventListener('DOMContentLoaded', () => {
                   'Jelentés',
                   `openReportModal('Ajánlás', ${index}, ${toJsArg(rec.itemName)})`
               );
-        const badge = rec.badge && !rec.isAnon ? `<span class="fame-badge">${escapeHtml(rec.badge)}</span>` : '';
 
         return `
             <article class="rec-card" style="--c: ${SorUi.tintOf(look)}">
@@ -4126,7 +4204,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
                 ${SorUi.glass(8, look, { still: true })}
                 <footer class="rec-foot">
-                    <div><b>${escapeHtml(rec.submitter)}</b> ${badge}<time>${escapeHtml(rec.date)}${rec.isEdited ? ', módosítva' : ''}</time></div>
+                    <div><b>${escapeHtml(rec.submitter)}</b> ${rec.isAnon ? '' : submitterTags(rec)}<time>${escapeHtml(rec.date)}${rec.isEdited ? ', módosítva' : ''}</time></div>
                     ${actionBtns}
                 </footer>
             </article>`;
@@ -4198,11 +4276,14 @@ document.addEventListener('DOMContentLoaded', () => {
             findItem: (index) => getItems()[index],
             texts: (item) => ({
                 Name: item[nameField],
-                Details: `${item[categoryField]}, ${item.location}, átlag: ${formatNumber(item.avg)}`
+                Details: `${item[categoryField]}, ${item.location}, átlag: ${formatNumber(item.avg)}${community.isShared(item) ? '. A közösségből is eltűnik.' : ''}`
             }),
             successText: `${isBeer ? 'Sör' : 'Ital'} sikeresen törölve!`,
             errorText: `Nem sikerült törölni ${isBeer ? 'a sört' : 'az italt'}.`,
-            reload
+            reload() {
+                community.forget();
+                reload();
+            }
         });
     };
 
@@ -4527,8 +4608,23 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!userData) return;
         user2FAToggle.checked = userData.has2FA === true;
         $('publicProfileToggle').checked = isMyProfilePublic();
+        $('showBadgeToggle').checked = isBadgeShown();
+        $('userBadgeSelector').disabled = !isBadgeShown();
         updateGoogleLinkBox(userData.isGoogleLinked);
     }
+
+    $('showBadgeToggle').addEventListener('change', async ({ target }) => {
+        const userData = getUserData();
+        if (!userData) return;
+        localStorage.setItem(showBadgeKey(userData.email), target.checked);
+        updateSettingsUI();
+        updateHeaderBadge();
+        showSuccess(
+            target.checked ? 'Újra látszik a rangod a neved mellett.' : 'Mostantól senki nem látja a rangodat.'
+        );
+        await syncSettingsToCloud();
+        community.forget();
+    });
 
     function updateGoogleLinkBox(isLinked) {
         const box = $('googleLinkBtn');
@@ -4617,7 +4713,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     viewMode: getViewMode(),
                     listLimit: localStorage.getItem('preferredListLimit') || '50',
                     headerCollapsed: localStorage.getItem('headerCollapsedPreference') === 'true',
-                    publicProfileOptIn: isMyProfilePublic()
+                    publicProfileOptIn: isMyProfilePublic(),
+                    showBadge: isBadgeShown()
                 }
             });
         } catch (error) {
@@ -4628,13 +4725,14 @@ document.addEventListener('DOMContentLoaded', () => {
     // Csak letölt és alkalmaz, visszaküldeni nem kell
     function applyCloudSettings(settings, email) {
         if (!settings) return;
-        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn } = settings;
+        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn, showBadge } = settings;
         const isTrue = (value) => value === true || value === 'true';
 
         if (cursorActive !== undefined) localStorage.setItem(`cursor_pref_${email}`, isTrue(cursorActive));
         if (publicProfileOptIn !== undefined) {
             localStorage.setItem(publicProfileKey(email), isTrue(publicProfileOptIn));
         }
+        if (showBadge !== undefined) localStorage.setItem(showBadgeKey(email), isTrue(showBadge));
         if (mode && mode !== SorUi.getMode()) SorUi.setMode(mode);
         if (headerCollapsed !== undefined) setHeaderCollapsed(isTrue(headerCollapsed));
         const shownSettings = () => `${getViewMode()} ${localStorage.getItem('preferredListLimit')}`;
@@ -4647,7 +4745,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Adatvédelmi frissítés: új verziónál elég a kulcsot átírni ---
-    const POLICY_KEY = 'policy_accepted_2025_google_login';
+    const POLICY_KEY = 'policy_accepted_2026_community';
 
     function checkPolicyUpdate() {
         if (!localStorage.getItem(POLICY_KEY)) openModal('policyUpdateModal');
@@ -4734,7 +4832,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (capturingAction) return setCapturing(null);
             // A legfelső ablak bezárása, ha van rajta X gomb
             const openModals = document.querySelectorAll('.modal-overlay.active');
-            [...openModals].at(-1)?.querySelector('.dh > .icb')?.click();
+            [...openModals].at(-1)?.querySelector('.dh > .icb:not(.back)')?.click();
             closeFabMenu();
             userView.classList.remove('menu-open');
             adminView.classList.remove('menu-open');
@@ -4756,7 +4854,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Vendégként, gépelés közben és böngésző-kombinációknál (pl. Ctrl+R) nem működnek
-        if (guestView.style.display !== 'none' || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (guestView.style.display !== 'none' || userView.inert || e.ctrlKey || e.metaKey || e.altKey) return;
         if (document.activeElement?.closest('input, textarea, select, [contenteditable]')) return;
         if (document.querySelector('.modal-overlay.active')) return; // nyitott ablak fölé ne nyíljon másik
 
@@ -5173,6 +5271,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <p>Ok: <strong>${escapeHtml(report.reason)}</strong></p>
             <div class="ticket-actions">
                 <button type="button" class="btn g sm" onclick="dismissReport(${report.index})">Elvetés</button>
+                ${report.type === 'Megosztás' ? `<button type="button" class="btn g sm" onclick="removeShare(${report.index})">Levétel a közösségből</button>` : ''}
                 <button type="button" class="btn danger sm" onclick="warnUser(${toJsArg(report.reportedUser)}, ${report.index})">Figyelmeztetés</button>
             </div>
         </article>`;
@@ -5205,6 +5304,12 @@ document.addEventListener('DOMContentLoaded', () => {
         if (result) showSuccess('Jelentés elvetve.');
     };
 
+    window.removeShare = async function (reportIndex) {
+        if (!confirm('Biztosan leveszed ezt a megosztást? A felhasználó értesítést kap róla.')) return;
+        const result = await resolveReport(reportIndex, 'REMOVE_SHARE', { reportIndex });
+        if (result) showSuccess('A megosztás lekerült a közösségből.');
+    };
+
     window.warnUser = async function (targetEmail, reportIndex) {
         if (!confirm(`Biztosan figyelmeztetést adsz neki: ${targetEmail}?`)) return;
         const result = await resolveReport(reportIndex, 'WARN_USER', { targetEmail, reportIndex });
@@ -5228,6 +5333,39 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     $('modalClose').addEventListener('click', closeAdminModal);
     closeOnBackdropClick('adminModal', closeAdminModal);
+
+    // ============================================================
+    // KÖZÖSSÉG (community.js)
+    // ============================================================
+
+    const community = SorCommunity.init({
+        api,
+        getUserData,
+        patchUserData,
+        handleApiError,
+        requireOnline,
+        showSuccess,
+        showBusy,
+        openModal,
+        closeModal,
+        closeMenu: closeFabMenu,
+        openPage(paneId) {
+            openTab(userView, paneId);
+            window.scrollTo(0, 0);
+        },
+        openReport: openReportModal,
+        openSupport: openSupportModal,
+        openTerms: () => openDocumentModal('aszf.html', 'Általános Szerződési Feltételek'),
+        rateSameDrink,
+        getShownBadge,
+        getItems: (kind) => COLLECTIONS[kind].getItems(),
+        redrawLists: () =>
+            Object.keys(COLLECTIONS)
+                .filter((kind) => COLLECTIONS[kind].getItems().length)
+                .forEach(renderSortedCollection),
+        achievementName: (id) => ACHIEVEMENTS.find((achievement) => achievement.id === id)?.title,
+        logOut
+    });
 
     // ============================================================
     // INDÍTÁS: ESEMÉNYKEZELŐK EGYSZERI BEKÖTÉSE
@@ -5269,6 +5407,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initAdminStatTabs();
     SorUi.initTilt(document.body, '.brew');
     ['Beer', 'Drink'].forEach((kind) => closeOnBackdropClick(`view${kind}Modal`, window[`closeView${kind}Modal`]));
+    closeOnBackdropClick('shareModal', () => closeModal('shareModal'));
 
     renderHotkeys();
     localStorage.removeItem('userTheme'); // a régi színválasztó mentése már nem kell
