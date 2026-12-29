@@ -24,7 +24,10 @@ const SHEET = {
     reports: 'Jelentések',
     consumptions: 'Fogyasztás napló',
     winners: 'Nyertesek',
-    beerpong: 'Sörpong'
+    beerpong: 'Sörpong',
+    shares: 'Megosztások',
+    friends: 'Barátok',
+    notices: 'Értesítések'
 };
 
 // Oszlopok sorszáma munkalaponként (A = 0, B = 1, ...)
@@ -43,7 +46,9 @@ const USER = {
     googleId: 11,
     warnings: 12,
     banned: 13,
-    settings: 14
+    settings: 14,
+    username: 15,
+    noticesSeen: 16 // eddig az időpontig látta az értesítéseit
 };
 const BEER = {
     date: 0,
@@ -80,7 +85,8 @@ const DRINK = {
     notes: 12,
     email: 13,
     details: 14,
-    history: 15
+    history: 15,
+    id: 16
 };
 const IDEA = { submitter: 0, text: 1, timestamp: 2, status: 3, date: 4, email: 5, votes: 6, voters: 7 };
 const RECOMMENDATION = {
@@ -101,6 +107,30 @@ const REPORT = { date: 0, reporter: 1, type: 2, content: 3, reportedUser: 4, rea
 const CONSUMPTION = { date: 0, email: 1, beerName: 2, beerId: 3, qty: 4, dlPerGlass: 5, totalDl: 6, abv: 7 };
 const WINNER = { email: 2 };
 const BEERPONG = { email: 0, type: 1, id: 2, date: 3, data: 4 };
+
+// source: a megosztott sör vagy ital azonosítója · shown: mi látszik belőle · item: a teszt másolata
+// removed: mikor törölte a gazdája (addig marad meg a sor, amíg visszavonhatja)
+const SHARE = { id: 0, date: 1, email: 2, kind: 3, source: 4, shown: 5, removed: 6, item: 7, votes: 8, voters: 9 };
+const FRIEND = { from: 0, to: 1, status: 2, date: 3, endedBy: 4 };
+const NOTICE = { date: 0, email: 1, type: 2, actor: 3, data: 4 };
+
+// Ezeket a munkalapokat a szerver magától létrehozza, a fejlécük csak az eligazodást segíti
+const OWN_SHEETS = {
+    [SHEET.shares]: [
+        'Azonosító',
+        'Megosztva',
+        'E-mail',
+        'Fajta',
+        'Teszt azonosítója',
+        'Mi látszik',
+        'Törölve',
+        'Teszt',
+        'Koccintások',
+        'Kik koccintottak'
+    ],
+    [SHEET.friends]: ['Ki jelölte', 'Kit', 'Állapot', 'Mikor', 'Ki szakította meg'],
+    [SHEET.notices]: ['Mikor', 'Kinek', 'Típus', 'Ki miatt', 'Adatok']
+};
 
 // Az admin táblázatban két értékelő adatai vannak egymás mellett (A–J és M–V oszlop)
 const ADMIN_BEER = {
@@ -132,6 +162,11 @@ const MINUTE = 60_000;
 const MAX_IMPORT_ROWS = 5000;
 const LONG_TEXT = 5000;
 const JSON_TEXT = 45_000; // egy cellába legfeljebb 50 000 karakter fér
+
+const MAX_FEED = 300; // ennyi megosztást kap egyszerre a kliens
+const UNDO_MINUTES = 10; // a törölt megosztás és a megszakított barátság eddig vonható vissza
+const MAX_NOTICES = 100;
+const NOTICE_DAYS = 90;
 
 // Nyilvános azonosító, ugyanaz, mint a js.js-ben
 const GOOGLE_CLIENT_ID =
@@ -286,24 +321,51 @@ const allColumns = (columns) => `A:${columnLetter(Object.keys(columns).length - 
 // Sörök és italok a korábbi változataik nélkül: ahol azok nem kellenek, ne is töltődjenek le
 const itemColumns = (columns) => `A:${columnLetter(columns.details)}`;
 
-// Ha egy munkalapról hiányzik az új oszlopok (details, history) helye, pótolja, és újra megpróbálja a műveletet
+// A táblázat hiányzó részeinek pótlása: a régi munkalapok új oszlopai, illetve az OWN_SHEETS lapjai
+async function missingParts() {
+    const { data } = await spreadsheets().get(
+        inSpreadsheet({ fields: 'sheets.properties(sheetId,title,gridProperties.columnCount)' })
+    );
+    const existing = new Map(data.sheets.map(({ properties }) => [properties.title, properties]));
+    const newColumns = [ITEMS.beer, ITEMS.drink, { sheet: SHEET.users, columns: USER }].flatMap(
+        ({ sheet, columns }) => {
+            const { sheetId, gridProperties } = existing.get(sheet);
+            const length = Object.keys(columns).length - gridProperties.columnCount;
+            return length > 0 ? { appendDimension: { sheetId, dimension: 'COLUMNS', length } } : [];
+        }
+    );
+    const newSheets = Object.entries(OWN_SHEETS)
+        .filter(([title]) => !existing.has(title))
+        .flatMap(([title, headers]) => {
+            const sheetId = crypto.randomInt(1, 2 ** 31 - 1);
+            const gridProperties = { rowCount: 1000, columnCount: headers.length, frozenRowCount: 1 };
+            const values = headers.map((stringValue) => ({ userEnteredValue: { stringValue } }));
+            return [
+                { addSheet: { properties: { sheetId, title, gridProperties } } },
+                {
+                    updateCells: {
+                        start: { sheetId, rowIndex: 0, columnIndex: 0 },
+                        rows: [{ values }],
+                        fields: 'userEnteredValue'
+                    }
+                }
+            ];
+        });
+    return [...newColumns, ...newSheets];
+}
+
+// Ha egy művelet hiányzó oszlop vagy munkalap miatt bukik el, pótolja, és újra megpróbálja
 async function withAllColumns(request) {
     try {
         return await request();
     } catch (error) {
-        if (!/exceeds grid limits/i.test(error.message)) throw error;
-        const { data } = await spreadsheets().get(
-            inSpreadsheet({ fields: 'sheets.properties(sheetId,title,gridProperties.columnCount)' })
-        );
-        const requests = [ITEMS.beer, ITEMS.drink].flatMap(({ sheet, columns }) => {
-            const { sheetId, gridProperties } = data.sheets.find(
-                ({ properties }) => properties.title === sheet
-            ).properties;
-            const length = Object.keys(columns).length - gridProperties.columnCount;
-            return length > 0 ? { appendDimension: { sheetId, dimension: 'COLUMNS', length } } : [];
-        });
-        if (requests.length === 0) throw error;
-        await spreadsheets().batchUpdate(inSpreadsheet({ requestBody: { requests } }));
+        if (!/exceeds grid limits|unable to parse range/i.test(error.message)) throw error;
+        const requests = await missingParts(); // üres, ha közben egy másik kérés már pótolta
+        try {
+            if (requests.length > 0) await applyRequests(requests);
+        } catch (failure) {
+            if (!/already exists/i.test(failure.message)) throw failure;
+        }
         return request();
     }
 }
@@ -480,16 +542,53 @@ const createSession = (row) => {
 // munkamenetként viszont nem használható, mert nincs benne "email".
 const create2FATicket = (email) => signToken({ pending2FA: email }, '5m');
 
+// --- Felhasználónév ---
+const USERNAME_PATTERN = /^[\p{Script=Latin}0-9_.]{3,20}$/u;
+const RESERVED_NAMES = /^(admin|moderator|rendszer|segito|support|anonym|anonim|nevtelen|torolt)|sorapp/;
+
+// Két név akkor is ugyanaz, ha csak ékezetben, nagybetűben, pontban vagy aláhúzásban tér el
+const usernameKey = (name) =>
+    String(name ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f_.]/g, '')
+        .toLowerCase();
+
+function cleanUsername(value) {
+    const name = String(value ?? '')
+        .trim()
+        .replace(/^@/, '')
+        .normalize('NFC');
+    if (!name) fail(400, 'Adj meg egy felhasználónevet! (Ha nem látod a mezőt, frissítsd az oldalt.)');
+    if (!USERNAME_PATTERN.test(name)) {
+        fail(400, 'A felhasználónév 3–20 karakter hosszú, betű, szám, pont és aláhúzás lehet benne.');
+    }
+    if (!/\p{L}/u.test(name)) fail(400, 'Legyen legalább egy betű a felhasználónévben!');
+    if (RESERVED_NAMES.test(usernameKey(name))) fail(409, 'Ez a név nem választható, próbálj másikat!');
+    return name;
+}
+const usernameOf = (row) => (USERNAME_PATTERN.test(row[USER.username] || '') ? row[USER.username] : '');
+const displayName = (row) => usernameOf(row) || row[USER.name]; // aki még nem választott, annak a megadott neve
+const isUsernameTaken = (rows, name, ownIndex) =>
+    rows.some((row, i) => i !== ownIndex && usernameKey(usernameOf(row)) === usernameKey(name));
+
+// A rang csak akkor megy ki, ha a gazdája nem kapcsolta ki a Beállításokban
+const visibleBadge = (row) => (parseJson(row[USER.settings], {}).showBadge === false ? '' : row[USER.badge] || '');
+
 // Az élő (nem törölt, nem kitiltott) fiókok listája, percenként frissítve
 let accounts = { loadedAt: 0 };
 
 function loadAccounts() {
-    const rows = readSheets([SHEET.users, 'B:C'], [SHEET.users, 'N:N']).then(
-        ([users, banned]) =>
+    const username = columnLetter(USER.username);
+    const rows = readSheets([SHEET.users, 'B:C'], [SHEET.users, 'N:N'], [SHEET.users, `${username}:${username}`]).then(
+        ([users, banned, names]) =>
             new Map(
                 users.map(([email, passwordHash], i) => [
                     email,
-                    { isBanned: isTrue(banned[i]?.[0]), version: passwordVersion(passwordHash) }
+                    {
+                        isBanned: isTrue(banned[i]?.[0]),
+                        version: passwordVersion(passwordHash),
+                        nameKey: usernameKey(names[i]?.[0])
+                    }
                 ])
             )
     );
@@ -516,6 +615,14 @@ async function requireUser(req) {
     if (!user?.email) fail(401, 'A munkameneted lejárt, kérlek jelentkezz be újra.');
     if (!user.isAdmin) await requireActiveAccount(user);
     return user;
+}
+
+// A közösségben mindenki a felhasználónevén szerepel, ezért ott kötelező
+async function requireUsername({ email }) {
+    const hasUsername = async () => Boolean((await accounts.rows)?.get(email)?.nameKey);
+    if (await hasUsername()) return;
+    await loadAccounts(); // lehet, hogy az imént választotta
+    if (!(await hasUsername())) fail(403, 'Ehhez előbb válassz felhasználónevet!', { needsUsername: true });
 }
 
 // --- Felhasználó sorának keresése ---
@@ -550,6 +657,7 @@ const readStreak = (row) => ({
 // A kliensnek küldött felhasználói adatok
 const toClientUser = (row) => ({
     name: row[USER.name],
+    username: usernameOf(row),
     email: row[USER.email],
     has2FA: isTrue(row[USER.twoFactorEnabled]),
     achievements: readAchievements(row),
@@ -560,7 +668,7 @@ const toClientUser = (row) => ({
 });
 const loginResponse = (row) => ({ token: createSession(row), user: toClientUser(row) });
 
-async function createUser({ name, email, password, googleId = '' }) {
+async function createUser({ name, username = '', email, password, googleId = '' }) {
     const recoveryCode = newRecoveryCode();
     const [passwordHash, recoveryHash] = await Promise.all([hash(password), hash(recoveryCode)]);
     const values = {
@@ -572,9 +680,16 @@ async function createUser({ name, email, password, googleId = '' }) {
         recoveryCode: recoveryHash,
         streak: 0,
         longestStreak: 0,
-        googleId
+        googleId,
+        username
     };
-    const cells = { ...values, name: text(name, 100), email: text(email), googleId: text(googleId) };
+    const cells = {
+        ...values,
+        name: text(name, 100),
+        email: text(email),
+        googleId: text(googleId),
+        username: text(username)
+    };
     await appendRecords(SHEET.users, USER, cells);
     return { recoveryCode, row: toRow(USER, values) };
 }
@@ -734,15 +849,32 @@ const publicActions = {
         return { beers, users: [], adminToken };
     },
 
-    async REGISTER_USER({ name, email, password }, ip) {
+    // Gépelés közbeni jelzés; a mentéskor a szerver újra ellenőrzi
+    async CHECK_USERNAME({ username }, ip) {
+        limitAttempts('username', ip, 200);
+        const key = usernameKey(cleanUsername(username));
+        const known = await (Date.now() - accounts.loadedAt < MINUTE ? accounts.rows : loadAccounts());
+        return { isFree: ![...known.values()].some(({ nameKey }) => nameKey === key) };
+    },
+
+    async REGISTER_USER({ name, username, email, password }, ip) {
         if (!String(name ?? '').trim() || !email || !password) fail(400, 'Minden mező kitöltése kötelező!');
+        const newUsername = cleanUsername(username);
         const address = normalizeEmail(email);
         if (!EMAIL_PATTERN.test(address)) fail(400, 'Érvénytelen email cím!');
         requireStrongPassword(password);
         limitAttempts('register', ip, 20, 60 * MINUTE);
 
-        if (findUserIndex(await readUsers(), address) >= 0) fail(409, 'Ez az e-mail cím már regisztrálva van.');
-        const { recoveryCode } = await createUser({ name: String(name).trim(), email: address, password });
+        const rows = await readUsers();
+        if (findUserIndex(rows, address) >= 0) fail(409, 'Ez az e-mail cím már regisztrálva van.');
+        if (isUsernameTaken(rows, newUsername)) fail(409, 'Ez a felhasználónév már foglalt, próbálj másikat!');
+        const { recoveryCode } = await createUser({
+            name: String(name).trim(),
+            username: newUsername,
+            email: address,
+            password
+        });
+        accounts = { loadedAt: 0 };
         return { message: 'Sikeres regisztráció!', recoveryCode }; // a kód csak most látható utoljára
     },
 
@@ -790,6 +922,7 @@ const publicActions = {
         clearAttempts();
         await updateUser(index, USER.password, await hash(newPassword));
         accounts = { loadedAt: 0 };
+        await notify({ email: rows[index][USER.email], type: 'password', byCode: true });
         return { message: 'Jelszó sikeresen megváltoztatva! Most már beléphetsz.' };
     },
 
@@ -1005,11 +1138,13 @@ function importHistory(kind, history, user) {
     return historyCell({ now, old: versions });
 }
 
-// A kliens a saját listáján belüli sorszámot küldi: ebből lesz a munkalap sorának sorszáma
-async function findOwnRow({ sheet, columns }, user, index) {
-    const rows = await readSheet(sheet, allColumns(columns));
+// A kliens a saját listáján belüli sorszámot küldi: ebből lesz a munkalap sorának sorszáma.
+// Ugyanazzal a kéréssel más munkalapok is olvashatók (others).
+async function findOwnRow({ sheet, columns }, user, index, ...sources) {
+    const [rows, ...others] = await readSheets([sheet, allColumns(columns)], ...sources);
     const ownRows = rows.flatMap((row, i) => (row[columns.email] === user.email ? { index: i, row } : []));
-    return ownRows[toIndex(index)] ?? fail(400, 'Érvénytelen index');
+    const found = ownRows[toIndex(index)] ?? fail(400, 'Érvénytelen index');
+    return { ...found, others };
 }
 
 async function addItem(kind, body, user) {
@@ -1021,7 +1156,7 @@ async function addItem(kind, body, user) {
 // how: javítás (ha a kliens nem mond mást), újrakóstolás vagy egy régi változat visszaállítása
 async function editItem(kind, body, user) {
     const { sheet, columns, label } = kind;
-    const { index, row } = await findOwnRow(kind, user, body.index);
+    const { index, row, others } = await findOwnRow(kind, user, body.index, SHARE_LIST);
     const before = versionItem(kind, row);
     // A böngészőben maradt régi változat nem ismeri a részletes értékelést: ne vesszen el
     const record = toItemRecord(kind, { ...body, details: body.details ?? before.details }, user);
@@ -1032,18 +1167,27 @@ async function editItem(kind, body, user) {
     const values = toRow(columns, record).slice(columns.userName, columns.notes + 1);
     const lastValues = [record.details];
     if (isNewVersion) lastValues.push(historyCell(addVersion(readHistory(columns, row), before, how)));
+    // Ha kint van a közösségben, ott is a javított változat látszik
+    const shareIndex = findShare(others[0], user, row[columns.id]);
+    const sharedCopy = { ...recordToVersionItem(kind, record), date: row[columns.date], avg: toNumber(record.avg) };
     await writeCells(
         { sheet, index, column: columns.userName, values },
-        { sheet, index, column: columns.details, values: lastValues }
+        { sheet, index, column: columns.details, values: lastValues },
+        ...(shareIndex >= 0
+            ? [{ sheet: SHEET.shares, index: shareIndex, column: SHARE.item, values: [jsonText(sharedCopy)] }]
+            : [])
     );
     return {
         message: isNewVersion ? `${label} sikeresen módosítva!` : 'Nem változott semmi, ezért nem készült új változat.',
-        isNewVersion
+        isNewVersion,
+        isShared: shareIndex >= 0
     };
 }
 
 async function deleteItem(kind, body, user) {
-    const { index } = await findOwnRow(kind, user, body.index);
+    const { index, row, others } = await findOwnRow(kind, user, body.index, SHARE_LIST);
+    const shareIndex = findShare(others[0], user, row[kind.columns.id]);
+    if (shareIndex >= 0) await writeCells(emptyShare(shareIndex)); // a közösségből is eltűnik
     await deleteRows(kind.sheet, [index]);
     return { message: `${kind.label} sikeresen törölve!` };
 }
@@ -1136,14 +1280,17 @@ const REPORTABLE = {
     Sör: { ...ITEMS.beer, isHeader: (row, index) => index === 0 },
     Ital: { ...ITEMS.drink, isHeader: (row, index) => index === 0 },
     Ötlet: { ...VOTABLE.idea, nameField: 'text' },
-    Ajánlás: { ...VOTABLE.recommendation, nameField: 'itemName' }
+    Ajánlás: { ...VOTABLE.recommendation, nameField: 'itemName' },
+    Megosztás: { sheet: SHEET.shares, columns: SHARE, isHeader: (row) => !isLiveShare(row) }
 };
 
-async function getContentRow({ sheet, columns, isHeader }, rawIndex) {
-    const index = toIndex(rawIndex);
-    const row = (await readSheet(sheet, allColumns(columns)))[index];
+// Tartalom a sorszáma, megosztásnál az azonosítója alapján
+async function getContentRow({ sheet, columns, isHeader }, rawIndex, ...sources) {
+    const [rows, ...others] = await readSheets([sheet, allColumns(columns)], ...sources);
+    const index = columns === SHARE ? rows.findIndex((row) => row[SHARE.id] === rawIndex) : toIndex(rawIndex);
+    const row = rows[index];
     if (!row?.length || isHeader(row, index)) fail(404, 'A keresett tartalom nem található.');
-    return { index, row };
+    return { index, row, others };
 }
 
 async function getOwnRecommendation(rawIndex, user) {
@@ -1152,23 +1299,207 @@ async function getOwnRecommendation(rawIndex, user) {
     return index;
 }
 
-// Az összes tartalom a hozzá tartozó szavazatokkal és a beküldő rangjával, a legnépszerűbb elöl
+// Az összes tartalom a hozzá tartozó szavazatokkal és a beküldő nevével, rangjával, a legnépszerűbb elöl.
+// Névtelen beküldésnél az sem derülhet ki, hogy barát írta.
 async function listContent({ sheet, columns, isHeader }, user, toClient) {
-    const [rows, users] = await readSheets([sheet, allColumns(columns)], [SHEET.users, allColumns(USER)]);
-    const badges = new Map(users.map((row) => [row[USER.email], row[USER.badge] || '']));
+    const [rows, users, friendRows] = await readSheets([sheet, allColumns(columns)], USER_LIST, FRIEND_LIST);
+    const authors = new Map(users.map((row) => [row[USER.email], row]));
+    const friends = friendStates(friendRows, user.email);
     return rows
         .flatMap((row, index) => {
             if (row.length === 0 || isHeader(row, index)) return [];
             const email = row[columns.email] || '';
+            const author = authors.get(email) || [];
+            const { isAnonymous, ...content } = toClient(row, index, {
+                name: usernameOf(author),
+                badge: visibleBadge(author),
+                email
+            });
             return {
-                ...toClient(row, index, { badge: badges.get(email) || '', email }),
+                ...content,
                 isMine: email === user.email,
+                isFriend: !isAnonymous && friends.get(email) === 'friend',
                 voteCount: toNumber(row[columns.votes]),
                 hasVoted: parseList(row[columns.voters]).includes(user.email)
             };
         })
         .sort((a, b) => b.voteCount - a.voteCount);
 }
+
+// --- Közösség ---
+const USER_LIST = [SHEET.users, allColumns(USER)];
+const FRIEND_LIST = [SHEET.friends, allColumns(FRIEND)];
+const NOTICE_LIST = [SHEET.notices, allColumns(NOTICE)];
+const SHARE_LIST = [SHEET.shares, `A:${columnLetter(SHARE.removed)}`]; // a tesztek másolata nélkül
+const ALL_SHARES = [SHEET.shares, allColumns(SHARE)];
+
+const isoNow = () => new Date().toISOString();
+const isWithin = (date, minutes) => Date.now() - new Date(date) < minutes * MINUTE;
+
+// Amit a megosztó egyenként elrejthet; a név, a típus és az összpontszám mindig látszik
+const SHARE_PARTS = ['base', 'aspects', 'profile', 'aromas', 'notes', 'abv', 'place', 'date'];
+const partsCell = (parts) => SHARE_PARTS.filter((part) => Array.isArray(parts) && parts.includes(part)).join(', ');
+const readParts = (row) => SHARE_PARTS.filter((part) => (row[SHARE.shown] || '').split(', ').includes(part));
+
+const isShare = (row) => Boolean(row[SHARE.id]) && Boolean(row[SHARE.email]?.includes('@'));
+const isLiveShare = (row) => isShare(row) && !row[SHARE.removed];
+const findShare = (rows, { email }, source) =>
+    source
+        ? rows.findIndex((row) => isLiveShare(row) && row[SHARE.email] === email && row[SHARE.source] === source)
+        : -1;
+const shareName = (row) => {
+    const item = parseJson(row[SHARE.item], {});
+    return String(item.beerName || item.drinkName || '').slice(0, 150);
+};
+// A sorok a helyükön maradnak (csak kiürülnek), így egyszerre érkező kérések sem tévesztenek sort
+const emptyShare = (index) => ({ sheet: SHEET.shares, index, column: 0, values: Object.keys(SHARE).map(() => '') });
+
+// A teszt másolata a megosztáshoz, a korábbi változatok nélkül
+const sharedItem = (kind, row) => ({
+    ...versionItem(kind, row),
+    date: row[kind.columns.date] || '',
+    avg: toNumber(row[kind.columns.avg])
+});
+
+// Amit a többiek látnak belőle: az elrejtett részek el sem hagyják a szervert
+function visibleItem({ nameField, percentageField }, item, parts) {
+    const has = (part) => parts.includes(part);
+    const { details = {} } = item;
+    return {
+        [nameField]: item[nameField],
+        type: item.type,
+        category: item.category,
+        avg: item.avg,
+        ...(has('base') && { look: item.look, smell: item.smell, taste: item.taste }),
+        ...(has('abv') && { [percentageField]: item[percentageField] }),
+        ...(has('place') && { location: item.location }),
+        ...(has('notes') && { notes: item.notes }),
+        ...(has('date') && { date: item.date }),
+        details: {
+            style: details.style,
+            like: details.like,
+            ...(has('base') && { mouthfeel: details.mouthfeel, overall: details.overall }),
+            ...(has('aspects') && { aspects: details.aspects }),
+            ...(has('profile') && { profile: details.profile }),
+            ...(has('aromas') && { aromas: details.aromas })
+        }
+    };
+}
+
+function toClientShare(row, user, author) {
+    const item = parseJson(row[SHARE.item], null);
+    if (!Object.hasOwn(ITEMS, row[SHARE.kind]) || !isPlainObject(item)) return [];
+    const isMine = row[SHARE.email] === user.email;
+    const parts = readParts(row);
+    return {
+        id: row[SHARE.id],
+        kind: row[SHARE.kind],
+        date: row[SHARE.date],
+        by: author,
+        item: isMine ? item : visibleItem(ITEMS[row[SHARE.kind]], item, parts),
+        ...(isMine && { shown: parts, source: row[SHARE.source] }),
+        cheers: toNumber(row[SHARE.votes]),
+        isCheered: parseList(row[SHARE.voters]).includes(user.email),
+        isMine
+    };
+}
+
+// A többieknek küldhető adatok; kitiltott vagy név nélküli felhasználó nem szerepel a közösségben
+const toPerson = (row) => ({ id: getPublicId(row[USER.email]), name: usernameOf(row), badge: visibleBadge(row) });
+const isInCommunity = (row) =>
+    Boolean(row?.[USER.email]?.includes('@') && usernameOf(row) && !isTrue(row[USER.banned]));
+const findPerson = (users, id) =>
+    users.find((row) => isInCommunity(row) && getPublicId(row[USER.email]) === String(id)) ??
+    fail(404, 'Nincs ilyen felhasználó.');
+
+async function getOwnShare(id, user) {
+    const rows = await readSheet(...ALL_SHARES);
+    const index = rows.findIndex((row) => isShare(row) && row[SHARE.id] === id && row[SHARE.email] === user.email);
+    if (index === -1) fail(404, 'Ez a megosztás már nincs meg.');
+    return { rows, index, row: rows[index] };
+}
+
+/* --- Barátok: egy párnak egy sora van ---
+   Az elutasításról a jelölő nem tud, nála „elküldve” marad. A visszavont, elutasított jelölés megőrzi az
+   elutasítást, így visszavonással és újrajelöléssel sem lehet valakit újra és újra zaklatni. */
+const FRIEND_STATUS = {
+    asked: 'Jelölés',
+    friends: 'Barát',
+    declined: 'Elutasítva',
+    withdrawn: 'Visszavonva',
+    declinedAndWithdrawn: 'Elutasítva, visszavonva',
+    ended: 'Megszakítva'
+};
+const findFriendRow = (rows, a, b) =>
+    rows.findIndex(
+        (row) => (row[FRIEND.from] === a && row[FRIEND.to] === b) || (row[FRIEND.from] === b && row[FRIEND.to] === a)
+    );
+
+// Az én szememmel: friend – barát · sent – én jelöltem · asked – ő jelölt engem · '' – semmi
+function friendState(row, email) {
+    const status = row?.[FRIEND.status];
+    const isFromMe = row?.[FRIEND.from] === email;
+    if (status === FRIEND_STATUS.friends) return 'friend';
+    if (status === FRIEND_STATUS.asked) return isFromMe ? 'sent' : 'asked';
+    return status === FRIEND_STATUS.declined && isFromMe ? 'sent' : '';
+}
+const friendStates = (rows, email) =>
+    new Map(
+        rows
+            .filter((row) => row[FRIEND.from] === email || row[FRIEND.to] === email)
+            .map((row) => [row[FRIEND.from] === email ? row[FRIEND.to] : row[FRIEND.from], friendState(row, email)])
+    );
+const friendCells = (index, record) => ({
+    sheet: SHEET.friends,
+    index,
+    column: 0,
+    values: toRow(FRIEND, { ...record, date: text(isoNow()) })
+});
+
+/* --- Értesítések ---
+   type: ask, friend, share, cheer – másik emberhez kötődik · vote, idea – ajánlás és ötlet
+   reported, report-ok, report-bad, report-done – jelentések · cap, password, 2fa, google – fiók */
+const PERSON_NOTICES = ['ask', 'friend', 'share', 'cheer'];
+
+// Ha nem sikerül, a művelet attól még kész, ezért csak a naplóba kerül
+async function notify(...notices) {
+    const records = notices
+        .filter(({ email }) => email?.includes('@'))
+        .map(({ email, type, actor, ...data }) => ({
+            date: text(isoNow()),
+            email: text(email),
+            type,
+            actor: text(actor),
+            data: jsonText(data)
+        }));
+    if (records.length === 0) return;
+    try {
+        await appendRecords(SHEET.notices, NOTICE, ...records);
+    } catch (error) {
+        console.error('Értesítés mentési hiba:', error.message);
+    }
+}
+
+// Ugyanattól az embertől ugyanarról csak egy értesítés jár (pl. ki-be kapcsolt koccintásnál)
+const isKnownNotice = (rows, { email, type, actor, ref }) =>
+    rows.some(
+        (row) =>
+            row[NOTICE.email] === email &&
+            row[NOTICE.type] === type &&
+            row[NOTICE.actor] === actor &&
+            parseJson(row[NOTICE.data], {}).ref === ref
+    );
+
+const noticeLimit = () => new Date(Date.now() - NOTICE_DAYS * 24 * 60 * MINUTE).toISOString();
+const ownNotices = (rows, email) => {
+    const limit = noticeLimit();
+    return rows
+        .filter((row) => row[NOTICE.email] === email && row[NOTICE.date] > limit)
+        .slice(-MAX_NOTICES)
+        .reverse();
+};
+const countUnread = (rows, account) =>
+    ownNotices(rows, account[USER.email]).filter((row) => row[NOTICE.date] > (account[USER.noticesSeen] || '')).length;
 
 // --- Fiók törlése ---
 // Mely munkalap mely oszlopaiban azonosítja e-mail-cím a felhasználót
@@ -1182,7 +1513,10 @@ const PERSONAL_DATA = [
     { sheet: SHEET.tickets, emails: [TICKET.email] },
     { sheet: SHEET.reports, emails: [REPORT.reporter, REPORT.reportedUser] },
     { sheet: SHEET.winners, emails: [WINNER.email] },
-    { sheet: SHEET.beerpong, emails: [BEERPONG.email] }
+    { sheet: SHEET.beerpong, emails: [BEERPONG.email] },
+    { sheet: SHEET.shares, emails: [SHARE.email], votes: SHARE },
+    { sheet: SHEET.friends, emails: [FRIEND.from, FRIEND.to] },
+    { sheet: SHEET.notices, emails: [NOTICE.email, NOTICE.actor] }
 ];
 
 // A felhasználó szavazatának visszavonása egy másik felhasználó tartalmáról
@@ -1260,8 +1594,33 @@ function getReachedAchievements(beers, drinks) {
 const userActions = {
     // --- Fiók ---
     async REFRESH_USER_DATA(body, user) {
-        const { streak, achievements, badge, settings } = toClientUser((await getOwnAccount(user)).row);
-        return { streak, achievements, badge, settings };
+        const [users, shares, notices] = await readSheets(USER_LIST, SHARE_LIST, NOTICE_LIST);
+        const row = users.find((account) => account[USER.email] === user.email);
+        if (!row) fail(404, 'Felhasználó nem található.');
+        const { username, streak, achievements, badge, settings } = toClientUser(row);
+        const ownShares = shares.filter((share) => isLiveShare(share) && share[SHARE.email] === user.email);
+        return {
+            username,
+            streak,
+            achievements,
+            badge,
+            settings,
+            unread: countUnread(notices, row),
+            shares: Object.fromEntries(
+                ownShares.map((share) => [share[SHARE.source], { id: share[SHARE.id], shown: readParts(share) }])
+            )
+        };
+    },
+
+    async SET_USERNAME({ username }, user) {
+        const name = cleanUsername(username);
+        const { rows, index, row } = await getOwnAccount(user);
+        if (usernameOf(row) === name) return { message: 'Ez most is a felhasználóneved.', username: name };
+        if (isUsernameTaken(rows, name, index)) fail(409, 'Ez a felhasználónév már foglalt, próbálj másikat!');
+        if (usernameOf(row)) limitAttempts('username-change', user.email, 5, 24 * 60 * MINUTE);
+        await updateUser(index, USER.username, text(name));
+        accounts = { loadedAt: 0 };
+        return { message: 'Felhasználónév elmentve.', username: name };
     },
 
     async CHANGE_PASSWORD({ oldPassword, newPassword }, user) {
@@ -1274,6 +1633,7 @@ const userActions = {
         row[USER.password] = await hash(newPassword);
         await updateUser(index, USER.password, row[USER.password]);
         accounts = { loadedAt: 0 };
+        await notify({ email: user.email, type: 'password' });
         // A többi eszköz kilép, ez a böngésző az új tokennel bejelentkezve marad
         return { message: 'Jelszó sikeresen módosítva!', token: createSession(row) };
     },
@@ -1291,11 +1651,13 @@ const userActions = {
             const { index, row } = await getOwnAccount(user);
             if (isTrue(row[USER.twoFactorEnabled])) fail(409, 'A 2FA már be van kapcsolva. Előbb kapcsold ki!');
             await updateUser(index, USER.twoFactorSecret, text(encrypt2FASecret(secret)), 'TRUE');
+            await notify({ email: user.email, type: '2fa', isOn: true });
             return { message: '2FA sikeresen bekapcsolva!' };
         }
         if (subAction === 'DISABLE') {
             const { index, row } = await getOwnAccount(user);
-            if (isTrue(row[USER.twoFactorEnabled])) {
+            const wasOn = isTrue(row[USER.twoFactorEnabled]);
+            if (wasOn) {
                 // Elveszett telefon esetén a helyreállító kód is jó
                 const input = String(code ?? '').trim();
                 if (!input)
@@ -1308,6 +1670,7 @@ const userActions = {
                 clearAttempts();
             }
             await updateUser(index, USER.twoFactorSecret, '', 'FALSE');
+            if (wasOn) await notify({ email: user.email, type: '2fa', isOn: false });
             return { message: '2FA kikapcsolva.' };
         }
         return fail(400, 'Ismeretlen művelet.');
@@ -1319,6 +1682,7 @@ const userActions = {
         const isTaken = rows.some((row, i) => i !== index && row[USER.googleId] === googleId);
         if (isTaken) fail(409, 'Ez a Google fiók már foglalt!');
         await updateUser(index, USER.googleId, text(googleId));
+        await notify({ email: user.email, type: 'google', isOn: true });
         return { message: 'Sikeres összekötés! 🎉' };
     },
 
@@ -1326,6 +1690,7 @@ const userActions = {
         const { index, row } = await getOwnAccount(user);
         if (!row[USER.googleId]) fail(400, 'Nincs Google fiók összekötve!');
         await updateUser(index, USER.googleId, '');
+        await notify({ email: user.email, type: 'google', isOn: false });
         return { message: 'Google fiók kapcsolat sikeresen bontva! 🔌' };
     },
 
@@ -1341,7 +1706,7 @@ const userActions = {
     // Kivétel a titkos eredmény: azt a böngészőben lehet megfejteni, ezért csak a kliens tud róla.
     async UPDATE_ACHIEVEMENTS({ achievements, badge }, user) {
         const [users, beerRows, drinkRows] = await readSheets(
-            [SHEET.users, allColumns(USER)],
+            USER_LIST,
             [SHEET.beers, itemColumns(BEER)],
             [SHEET.drinks, itemColumns(DRINK)]
         );
@@ -1367,6 +1732,7 @@ const userActions = {
         if (fresh.length > 0 || newBadge !== storedBadge) {
             await updateUser(index, USER.achievements, jsonText(saved, 2 * LONG_TEXT), text(newBadge, 50));
         }
+        if (fresh.length > 0) await notify({ email: user.email, type: 'cap', ids: fresh });
         return { message: 'Achievements sikeresen mentve!', achievements: saved, badge: newBadge };
     },
 
@@ -1519,17 +1885,18 @@ const userActions = {
     },
 
     GET_ALL_IDEAS: (body, user) =>
-        listContent(VOTABLE.idea, user, (row, index, { badge, email }) => {
-            const submitter = row[IDEA.submitter] || 'Névtelen';
+        listContent(VOTABLE.idea, user, (row, index, { name, badge, email }) => {
+            const isAnonymous = row[IDEA.submitter] === 'Anonymous';
             return {
                 index,
-                submitter,
+                isAnonymous,
+                submitter: (!isAnonymous && name) || row[IDEA.submitter] || 'Névtelen',
                 idea: row[IDEA.text] || 'Nincs szöveg',
                 timestamp: row[IDEA.timestamp] || '',
                 status: row[IDEA.status] || IDEA_WAITING,
                 date: row[IDEA.date] || '',
                 email: user.isAdmin ? email : undefined,
-                badge: submitter === 'Anonymous' ? '' : badge
+                badge: isAnonymous ? '' : badge
             };
         }),
 
@@ -1562,13 +1929,15 @@ const userActions = {
         return { message: 'Ajánlás sikeresen beküldve! 📢' };
     },
 
-    GET_RECOMMENDATIONS: (body, user) =>
-        listContent(VOTABLE.recommendation, user, (row, originalIndex, { badge }) => {
+    // A barátok ajánlásai előre kerülnek, azon belül a szavazatok döntenek
+    async GET_RECOMMENDATIONS(body, user) {
+        const list = await listContent(VOTABLE.recommendation, user, (row, originalIndex, { name, badge }) => {
             const isAnon = isTrue(row[RECOMMENDATION.anonymous]);
             return {
                 originalIndex,
+                isAnonymous: isAnon,
                 date: (row[RECOMMENDATION.date] || '').slice(0, 10),
-                submitter: isAnon ? 'Anonymus 🕵️' : row[RECOMMENDATION.name] || 'Ismeretlen',
+                submitter: isAnon ? 'Anonymus 🕵️' : name || row[RECOMMENDATION.name] || 'Ismeretlen',
                 badge: isAnon ? '' : badge,
                 itemName: row[RECOMMENDATION.itemName],
                 type: row[RECOMMENDATION.itemType],
@@ -1577,7 +1946,9 @@ const userActions = {
                 category: row[RECOMMENDATION.category] || 'Egyéb',
                 isEdited: isTrue(row[RECOMMENDATION.edited])
             };
-        }),
+        });
+        return list.sort((a, b) => b.isFriend - a.isFriend);
+    },
 
     async EDIT_RECOMMENDATION({ originalIndex, itemName, itemType, category, description, isAnonymous }, user) {
         if (!itemName || !itemType) fail(400, 'Név és típus kötelező!');
@@ -1603,7 +1974,7 @@ const userActions = {
     async VOTE_CONTENT({ type, index: rawIndex, isUpvote }, user) {
         const target = Object.hasOwn(VOTABLE, type) ? VOTABLE[type] : fail(400, 'Ismeretlen típus');
         const { sheet, columns } = target;
-        const { index, row } = await getContentRow(target, rawIndex);
+        const { index, row, others } = await getContentRow(target, rawIndex, NOTICE_LIST);
         const voters = parseList(row[columns.voters]);
         const hasVoted = voters.includes(user.email);
         const voted = typeof isUpvote === 'boolean' ? isUpvote : !hasVoted; // ismételt kérés sem fordítja vissza
@@ -1613,26 +1984,262 @@ const userActions = {
         const newCount = Math.max(0, currentCount + (voted ? 1 : -1));
         const newVoters = voted ? [...voters, user.email] : voters.filter((email) => email !== user.email);
         await writeCells({ sheet, index, column: columns.votes, values: [newCount, jsonText(newVoters)] });
+
+        // A szerző megtudja, hogy szavazatot kapott, de azt nem, hogy kitől
+        const name = String(row[type === 'idea' ? IDEA.text : RECOMMENDATION.itemName] || '').slice(0, 150);
+        const email = row[columns.email];
+        const notice = { email, type: 'vote', actor: user.email, ref: `${type} ${name}`, kind: type, name };
+        if (voted && email !== user.email && !isKnownNotice(others[0], notice)) {
+            await notify({ ...notice, total: newCount });
+        }
         return { message: 'Szavazat rögzítve', newCount, voted };
     },
 
     async REPORT_CONTENT({ type, contentId, reason }, user) {
         if (!String(reason ?? '').trim()) fail(400, 'Indoklás kötelező!');
         const target = Object.hasOwn(REPORTABLE, type) ? REPORTABLE[type] : fail(400, 'Ismeretlen tartalom típus!');
-        const { index, row } = await getContentRow(target, contentId);
+        limitAttempts('report', user.email, 30, 60 * MINUTE);
+        const { index, row, others } = await getContentRow(target, contentId, NOTICE_LIST);
         const reportedUser = row[target.columns.email] || fail(404, 'A jelentett felhasználó nem található.');
-        const excerpt = String(row[target.columns[target.nameField]] || '').slice(0, 150);
+        const isShared = target.columns === SHARE;
+        const excerpt = isShared ? shareName(row) : String(row[target.columns[target.nameField]] || '').slice(0, 150);
         const report = {
             date: new Date().toLocaleString('hu-HU', { timeZone: TIME_ZONE }),
             reporter: text(user.email),
             type,
-            content: text(`#${index} – ${excerpt}`),
+            content: text(`#${isShared ? row[SHARE.id] : index} – ${excerpt}`),
             reportedUser: text(reportedUser),
             reason: text(reason, LONG_TEXT),
             status: 'Nyitott'
         };
         await appendRecords(SHEET.reports, REPORT, report);
+
+        // A jelentett ember értesül róla, de azt nem tudja meg, ki jelentette
+        const notice = { email: reportedUser, type: 'reported', actor: user.email, ref: `${type} ${excerpt}` };
+        if (reportedUser !== user.email && !isKnownNotice(others[0], notice)) {
+            await notify({ ...notice, kind: type, name: excerpt });
+        }
         return { message: 'Jelentés elküldve a moderátoroknak. Köszönjük az éberséget! 🛡️' };
+    },
+
+    // --- Közösség: megosztott tesztek ---
+    async GET_COMMUNITY(body, user) {
+        const [shares, users, friendRows, notices] = await readSheets(ALL_SHARES, USER_LIST, FRIEND_LIST, NOTICE_LIST);
+        const people = new Map(
+            users.filter(isInCommunity).map((row) => [row[USER.email], { row, person: toPerson(row) }])
+        );
+        const posts = shares
+            .filter((row) => isLiveShare(row) && people.has(row[SHARE.email]))
+            .slice(-MAX_FEED)
+            .flatMap((row) => toClientShare(row, user, people.get(row[SHARE.email]).person))
+            .reverse();
+        const friends = [...friendStates(friendRows, user.email)]
+            .filter(([email, state]) => state && people.has(email))
+            .map(([email, state]) => ({ ...people.get(email).person, state }));
+
+        // Amit már nem lehet visszavonni, a táblázatból is eltűnik
+        const expired = shares.flatMap((row, index) =>
+            row[SHARE.email] === user.email && row[SHARE.removed] && !isWithin(row[SHARE.removed], UNDO_MINUTES)
+                ? emptyShare(index)
+                : []
+        );
+        if (expired.length > 0) await writeCells(...expired);
+
+        const own = users.find((row) => row[USER.email] === user.email) || [];
+        return { posts, friends, unread: countUnread(notices, own) };
+    },
+
+    // Egy tesztnek egy megosztása lehet: ha már kint van, csak az változik, mi látszik belőle
+    async SHARE_ITEM({ kind: name, index: rawIndex, shown }, user) {
+        const kind = Object.hasOwn(ITEMS, name) ? ITEMS[name] : fail(400, 'Ismeretlen kategória!');
+        await requireUsername(user);
+        const { index, row, others } = await findOwnRow(kind, user, rawIndex, SHARE_LIST, FRIEND_LIST);
+        const [shares, friendRows] = others;
+        const { sheet, columns, nameField } = kind;
+        const parts = text(partsCell(shown));
+        const item = jsonText(sharedItem(kind, row));
+
+        const existing = findShare(shares, user, row[columns.id]);
+        if (existing >= 0) {
+            const cell = (column, value) => ({ sheet: SHEET.shares, index: existing, column, values: [value] });
+            await writeCells(cell(SHARE.shown, parts), cell(SHARE.item, item));
+            const { [SHARE.id]: id, [SHARE.source]: source } = shares[existing];
+            return { message: 'Elmentve.', id, source, isNew: false };
+        }
+
+        limitAttempts('share', user.email, 60, 60 * MINUTE);
+        const source = row[columns.id] || newId(); // a régi italoknak még nincs azonosítójuk
+        if (!row[columns.id]) await writeCells({ sheet, index, column: columns.id, values: [text(source)] });
+        const id = newId();
+        await appendRecords(SHEET.shares, SHARE, {
+            id: text(id),
+            date: text(isoNow()),
+            email: text(user.email),
+            kind: name,
+            source: text(source),
+            shown: parts,
+            item,
+            votes: 0
+        });
+        const friends = [...friendStates(friendRows, user.email)].filter(([, state]) => state === 'friend');
+        const testName = String(row[columns[nameField]] || '').slice(0, 150);
+        await notify(
+            ...friends.map(([email]) => ({ email, type: 'share', actor: user.email, ref: id, name: testName }))
+        );
+        return { message: 'Kint van a közösségben!', id, source, isNew: true };
+    },
+
+    async EDIT_SHARE({ id, shown }, user) {
+        const { index } = await getOwnShare(id, user);
+        await writeCells({ sheet: SHEET.shares, index, column: SHARE.shown, values: [text(partsCell(shown))] });
+        return { message: 'Elmentve.' };
+    },
+
+    // Azonnal eltűnik a többiek elől, de egy ideig még visszavonható
+    async UNSHARE({ id }, user) {
+        const { index, row } = await getOwnShare(id, user);
+        if (isLiveShare(row)) {
+            await writeCells({ sheet: SHEET.shares, index, column: SHARE.removed, values: [text(isoNow())] });
+        }
+        return { message: 'Törölted a közösségből.' };
+    },
+    async RESTORE_SHARE({ id }, user) {
+        const { rows, index, row } = await getOwnShare(id, user);
+        if (!isLiveShare(row)) {
+            const isLate = !isWithin(row[SHARE.removed], UNDO_MINUTES);
+            if (isLate || findShare(rows, user, row[SHARE.source]) >= 0) fail(409, 'Ezt már nem lehet visszavonni.');
+            await writeCells({ sheet: SHEET.shares, index, column: SHARE.removed, values: [''] });
+        }
+        return { message: 'Újra kint van a közösségben.' };
+    },
+
+    async CHEER_SHARE({ id, isCheered }, user) {
+        await requireUsername(user);
+        const { index, row, others } = await getContentRow(REPORTABLE.Megosztás, id, NOTICE_LIST);
+        const owner = row[SHARE.email];
+        if (owner === user.email) fail(400, 'A saját tesztedre nem koccinthatsz.');
+        const voters = parseList(row[SHARE.voters]).filter((email) => email !== user.email);
+        if (isCheered === true) voters.push(user.email);
+        await writeCells({
+            sheet: SHEET.shares,
+            index,
+            column: SHARE.votes,
+            values: [voters.length, jsonText(voters)]
+        });
+        const notice = { email: owner, type: 'cheer', actor: user.email, ref: id };
+        if (isCheered === true && !isKnownNotice(others[0], notice)) await notify({ ...notice, name: shareName(row) });
+        return { cheers: voters.length, isCheered: isCheered === true };
+    },
+
+    // --- Barátok ---
+    // Jelölés azonosító vagy felhasználónév alapján; ha ő már jelölt engem, ezzel elfogadom
+    async ADD_FRIEND({ id, username }, user) {
+        await requireUsername(user);
+        limitAttempts('friend', user.email, 60, 60 * MINUTE);
+        const [users, rows] = await readSheets(USER_LIST, FRIEND_LIST);
+        const key = usernameKey(String(username ?? '').trim());
+        const target = id
+            ? findPerson(users, id)
+            : ((key && users.find((row) => isInCommunity(row) && usernameKey(usernameOf(row)) === key)) ??
+              fail(404, 'Nincs ilyen felhasználó.'));
+        if (!target) fail(400, 'Írd be, kit jelölnél!');
+        const email = target[USER.email];
+        if (email === user.email) fail(400, 'Saját magadat nem jelölheted.');
+
+        const index = findFriendRow(rows, user.email, email);
+        const row = rows[index];
+        const status = row?.[FRIEND.status];
+        const isFromMe = row?.[FRIEND.from] === user.email;
+        const save = (from, to, newStatus) => {
+            const record = { from: text(from), to: text(to), status: newStatus };
+            return row
+                ? writeCells(friendCells(index, record))
+                : appendRecords(SHEET.friends, FRIEND, { ...record, date: text(isoNow()) });
+        };
+        const answer = (state, isAccepted = false) => ({ person: toPerson(target), state, isAccepted });
+
+        const state = friendState(row, user.email);
+        if (state === 'friend' || state === 'sent') return answer(state);
+
+        const wasAsked = !isFromMe && [FRIEND_STATUS.asked, FRIEND_STATUS.declined].includes(status);
+        if (wasAsked) {
+            await save(email, user.email, FRIEND_STATUS.friends);
+            await notify({ email, type: 'friend', actor: user.email });
+            return answer('friend', true);
+        }
+        const isUndo =
+            status === FRIEND_STATUS.ended &&
+            row[FRIEND.endedBy] === user.email &&
+            isWithin(row[FRIEND.date], UNDO_MINUTES);
+        if (isUndo) {
+            await save(row[FRIEND.from], row[FRIEND.to], FRIEND_STATUS.friends);
+            return answer('friend');
+        }
+        if (isFromMe && status === FRIEND_STATUS.declinedAndWithdrawn) {
+            await save(user.email, email, FRIEND_STATUS.declined);
+            return answer('sent');
+        }
+        const isRepeated = isFromMe && status === FRIEND_STATUS.withdrawn && isWithin(row[FRIEND.date], 24 * 60);
+        await save(user.email, email, FRIEND_STATUS.asked);
+        if (!isRepeated) await notify({ email, type: 'ask', actor: user.email });
+        return answer('sent');
+    },
+
+    // Barátság vége, a saját jelölés visszavonása vagy a másik jelölésének elutasítása
+    async REMOVE_FRIEND({ id }, user) {
+        const [users, rows] = await readSheets(USER_LIST, FRIEND_LIST);
+        const target = findPerson(users, id);
+        const index = findFriendRow(rows, user.email, target[USER.email]);
+        const row = rows[index];
+        const isFromMe = row?.[FRIEND.from] === user.email;
+        const newStatus = {
+            [FRIEND_STATUS.friends]: FRIEND_STATUS.ended,
+            [FRIEND_STATUS.asked]: isFromMe ? FRIEND_STATUS.withdrawn : FRIEND_STATUS.declined,
+            [FRIEND_STATUS.declined]: isFromMe && FRIEND_STATUS.declinedAndWithdrawn
+        }[row?.[FRIEND.status]];
+        if (newStatus) {
+            const [from, to] = row;
+            const endedBy = newStatus === FRIEND_STATUS.ended ? text(user.email) : '';
+            await writeCells(friendCells(index, { from: text(from), to: text(to), status: newStatus, endedBy }));
+        }
+        return { person: toPerson(target), state: '' };
+    },
+
+    // --- Értesítések ---
+    // A megnyitással mind olvasottá válik; a válaszban még látszik, melyik volt új
+    async GET_NOTICES(body, user) {
+        const [rows, users, friendRows] = await readSheets(NOTICE_LIST, USER_LIST, FRIEND_LIST);
+        const ownIndex = users.findIndex((row) => row[USER.email] === user.email);
+        if (ownIndex === -1) fail(404, 'Felhasználó nem található.');
+        const seen = users[ownIndex][USER.noticesSeen] || '';
+        const accountOf = new Map(users.filter(isInCommunity).map((row) => [row[USER.email], row]));
+        const own = ownNotices(rows, user.email);
+
+        const notices = own.flatMap((row) => {
+            const type = row[NOTICE.type];
+            const isPersonal = PERSON_NOTICES.includes(type);
+            const actor = accountOf.get(row[NOTICE.actor]);
+            if (isPersonal && !actor) return [];
+            const { ref, ...data } = parseJson(row[NOTICE.data], {});
+            const friendRow = friendRows[findFriendRow(friendRows, user.email, row[NOTICE.actor])];
+            return {
+                ...data,
+                type,
+                date: row[NOTICE.date],
+                isNew: row[NOTICE.date] > seen,
+                ...(isPersonal && { by: toPerson(actor), post: ref }),
+                ...(type === 'ask' && { state: friendState(friendRow, user.email) })
+            };
+        });
+
+        const latest = own[0]?.[NOTICE.date];
+        if (latest > seen) await updateUser(ownIndex, USER.noticesSeen, text(latest));
+        const limit = noticeLimit();
+        const expired = rows.flatMap((row, i) =>
+            row[NOTICE.email]?.includes('@') && row[NOTICE.date] < limit ? i : []
+        );
+        if (expired.length >= 200) await deleteRows(SHEET.notices, expired);
+        return { notices };
     },
 
     // --- Toplista és nyilvános profil ---
@@ -1643,8 +2250,8 @@ const userActions = {
             .filter((row) => !isTrue(row[USER.banned]) && isProfilePublic(row))
             .map((row) => ({
                 publicId: getPublicId(row[USER.email]),
-                name: row[USER.name],
-                badge: row[USER.badge] || '',
+                name: displayName(row),
+                badge: visibleBadge(row),
                 ...summarizeProfile(row, ratingsOf(row[USER.email])),
                 isMe: row[USER.email] === user.email
             }))
@@ -1675,8 +2282,8 @@ const userActions = {
             .filter(Boolean)
             .sort()[0];
         return {
-            name: row[USER.name],
-            badge: row[USER.badge] || '',
+            name: displayName(row),
+            badge: visibleBadge(row),
             isMe,
             isPublic,
             stats: {
@@ -1741,6 +2348,25 @@ const userActions = {
 const isClosedReport = (row) => (row[REPORT.status] || '').startsWith(REPORT_CLOSED);
 const closeReport = (index, status) => ({ sheet: SHEET.reports, index, column: REPORT.status, values: [status] });
 
+// A jelentett megosztás sorszáma; más tartalomnál vagy ha már nincs kint, -1
+const REPORT_CONTENT_PATTERN = /^#(\S+) – (.*)$/s;
+function findReportedShare(report, shares) {
+    const [, id] = REPORT_CONTENT_PATTERN.exec(report?.[REPORT.content] || '') || [];
+    if (report?.[REPORT.type] !== 'Megosztás' || !id) return -1;
+    return shares.findIndex((row) => isShare(row) && row[SHARE.id] === id);
+}
+
+// A döntésről a jelentett és a jelentő is értesül. result: ok – maradhat · removed – levettük · warned – figyelmeztetés
+function notifyAboutReport(report, result, data = {}) {
+    if (!report?.[REPORT.reportedUser]) return null;
+    const [, , name = ''] = REPORT_CONTENT_PATTERN.exec(report[REPORT.content] || '') || [];
+    const details = { kind: report[REPORT.type], name, result, ...data };
+    return notify(
+        { email: report[REPORT.reportedUser], type: result === 'ok' ? 'report-ok' : 'report-bad', ...details },
+        { email: report[REPORT.reporter], type: 'report-done', kind: details.kind, name, result }
+    );
+}
+
 const adminActions = {
     async GET_SUPPORT_TICKETS() {
         const rows = await readSheet(SHEET.tickets, allColumns(TICKET));
@@ -1757,7 +2383,9 @@ const adminActions = {
     async UPDATE_TICKET_STATUS({ originalIndex, newStatus }) {
         const index = toIndex(originalIndex);
         if (String(newStatus).startsWith(REPORT_CLOSED)) {
+            const report = (await readSheet(SHEET.reports, allColumns(REPORT)))[index];
             await writeCells(closeReport(index, text(newStatus, 50)));
+            if (report && !isClosedReport(report)) await notifyAboutReport(report, 'ok');
         } else if (TICKET_STATUSES.includes(newStatus)) {
             await writeCells({ sheet: SHEET.tickets, index, column: TICKET.status, values: [newStatus] });
         } else {
@@ -1767,9 +2395,12 @@ const adminActions = {
     },
 
     async UPDATE_IDEA_STATUS({ index: rawIndex, newStatus }) {
-        const { index } = await getContentRow(VOTABLE.idea, rawIndex);
+        const { index, row } = await getContentRow(VOTABLE.idea, rawIndex);
         const status = text(newStatus, 50) || fail(400, 'Hiányzó státusz!');
         await writeCells({ sheet: SHEET.ideas, index, column: IDEA.status, values: [status] });
+        if (newStatus === IDEA_DONE && row[IDEA.status] !== IDEA_DONE) {
+            await notify({ email: row[IDEA.email], type: 'idea', name: String(row[IDEA.text] || '').slice(0, 150) });
+        }
         return { message: 'Státusz sikeresen frissítve! ✅' };
     },
 
@@ -1784,9 +2415,25 @@ const adminActions = {
             .reverse();
     },
 
-    // Figyelmeztetés; a második még érvényes figyelmeztetés kitiltással jár
+    // Jelentett megosztás levétele figyelmeztetés nélkül
+    async REMOVE_SHARE({ reportIndex }) {
+        const index = toIndex(reportIndex);
+        const [reports, shares] = await readSheets([SHEET.reports, allColumns(REPORT)], SHARE_LIST);
+        const report = reports[index] || [];
+        if (isClosedReport(report)) fail(409, 'Ezt a jelentést már lezártad.');
+        if (report[REPORT.type] !== 'Megosztás') fail(400, 'Ez a jelentés nem megosztásról szól.');
+        const shareIndex = findReportedShare(report, shares);
+        await writeCells(
+            closeReport(index, `${REPORT_CLOSED} (Levéve)`),
+            ...(shareIndex >= 0 ? [emptyShare(shareIndex)] : [])
+        );
+        await notifyAboutReport(report, 'removed');
+        return { message: 'A megosztást levettük a közösségből.' };
+    },
+
+    // Figyelmeztetés; a második még érvényes figyelmeztetés kitiltással jár. A jelentett megosztás is lekerül.
     async WARN_USER({ targetEmail, reportIndex }) {
-        const [users, reports] = await readSheets([SHEET.users, allColumns(USER)], [SHEET.reports, allColumns(REPORT)]);
+        const [users, reports, shares] = await readSheets(USER_LIST, [SHEET.reports, allColumns(REPORT)], SHARE_LIST);
         const userIndex = users.findIndex((row) => row[USER.email] === targetEmail);
         if (userIndex === -1) fail(404, 'Felhasználó nem található.');
         const report = reportIndex ? toIndex(reportIndex) : null;
@@ -1799,6 +2446,7 @@ const adminActions = {
             { date: new Date().toISOString(), reason: 'Admin által jóváhagyott jelentés' }
         ];
         const isBanned = warnings.length >= WARNINGS_UNTIL_BAN;
+        const shareIndex = report ? findReportedShare(reports[report], shares) : -1;
         await writeCells(
             {
                 sheet: SHEET.users,
@@ -1806,9 +2454,12 @@ const adminActions = {
                 column: USER.warnings,
                 values: [jsonText(warnings), isBanned ? 'TRUE' : 'FALSE']
             },
-            ...(report ? [closeReport(report, `${REPORT_CLOSED} (Büntetve)`)] : [])
+            ...(report ? [closeReport(report, `${REPORT_CLOSED} (Büntetve)`)] : []),
+            ...(shareIndex >= 0 ? [emptyShare(shareIndex)] : [])
         );
         accounts = { loadedAt: 0 }; // a kitiltás azonnal életbe lép
+        if (report) await notifyAboutReport(reports[report], 'warned', { warnings: warnings.length });
+        else await notify({ email: targetEmail, type: 'report-bad', result: 'warned', warnings: warnings.length });
         return {
             message: isBanned
                 ? 'Figyelmeztetés kiadva. A felhasználó automatikusan KITILTÁSRA került (2/2). 🚫'
