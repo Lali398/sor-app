@@ -1,0 +1,1199 @@
+/* ============================================================
+   Közösség: megosztott tesztek, barátok, értesítések,
+   felhasználónév és a megosztás ablaka (community.js)
+   ============================================================ */
+
+/* arc: a kedvenc itala színében a neve kezdőbetűje */
+.face {
+    flex: none;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--c, var(--acc));
+    color: var(--on, #26120a);
+    font: 900 20px/1 var(--big);
+}
+.face .gl {
+    height: 36px;
+}
+
+/* Egy ember oldala */
+.who {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px 18px;
+    padding: 20px 22px;
+    margin-bottom: 18px;
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--c) 34%, var(--bg));
+}
+.who .face {
+    width: 76px;
+    height: 76px;
+    font-size: 34px;
+}
+.who h2 {
+    font-weight: 900;
+    font-size: clamp(26px, 4vw, 36px);
+    line-height: 1.05;
+    overflow-wrap: anywhere;
+}
+.who .fig {
+    margin-left: auto;
+}
+.who > div:not(.fig, .face) {
+    flex: 0 1 auto;
+}
+.who .btn {
+    min-height: 44px;
+}
+.who .icb {
+    margin: 0 -8px 0 -10px;
+}
+
+/* ==================== LISTA FELETTI SOROK ==================== */
+#user-community-content .bar.second {
+    margin-top: -6px;
+}
+#user-community-content .bar.second .fld {
+    flex: 0 1 190px;
+}
+.feed-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: -4px 0 14px;
+    min-height: 44px;
+}
+.feed-head p {
+    flex: 1;
+    color: var(--mut);
+    font-size: 15px;
+    line-height: 1.4;
+}
+.feed-head button {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 22px;
+    font-weight: 600;
+    font-size: 15px;
+}
+.feed-head button:hover {
+    background: var(--soft);
+}
+.feed-head .ic {
+    transition: transform 0.4s var(--spring);
+}
+.feed-head .turned .ic {
+    transform: rotate(180deg);
+}
+.feed-more {
+    margin-top: 20px;
+    text-align: center;
+}
+
+/* ==================== BARÁTOK ==================== */
+#usernameForm label,
+#friendForm label {
+    display: block;
+    margin-bottom: 8px;
+    font-weight: 600;
+    font-size: 15px;
+}
+.nick-row {
+    display: flex;
+    gap: 8px;
+}
+.nick-row .nickf {
+    flex: 1;
+    min-width: 0;
+}
+#usernameForm .nick-msg {
+    margin-top: 8px;
+}
+#friendForm .fld {
+    padding-right: 14px;
+}
+#friendsTitle {
+    scroll-margin-top: 24px;
+}
+#friendList {
+    display: grid;
+    gap: 4px;
+    margin-top: 18px;
+}
+#friendList .empty {
+    padding: 6px 0 0;
+    text-align: left;
+}
+.friend {
+    display: grid;
+    grid-template-columns: 46px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 14px;
+    min-height: 60px;
+}
+.friend > div:not(.answer) {
+    line-height: 1.3;
+}
+.friend .open {
+    font: 800 18px/1.2 var(--big);
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+.friend .open:hover {
+    color: var(--acc);
+}
+.friend p {
+    color: var(--mut);
+    font-size: 14.5px;
+}
+.friend .icb {
+    margin-right: -10px;
+}
+.answer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.mate {
+    display: inline-block;
+    padding: 1px 9px 2px;
+    border-radius: 99px;
+    background: var(--acc);
+    color: var(--onacc);
+    font: 700 12.5px/1.45 var(--big);
+    vertical-align: 1px;
+    margin-right: 6px;
+}
+.add {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 15px 0 12px;
+    border-radius: 22px;
+    font-weight: 600;
+    font-size: 15px;
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 25%, transparent);
+}
+.add:hover {
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.add[data-state='sent'] {
+    color: var(--mut);
+}
+.add[data-state='asked'] {
+    background: var(--acc);
+    color: var(--onacc);
+    box-shadow: none;
+}
+
+/* ==================== ÉRTESÍTÉSEK ==================== */
+.unread {
+    min-width: 24px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    background: #ff6b5e;
+    color: #26120a;
+    font: 800 14px/1 var(--big);
+}
+.unread[hidden] {
+    display: none;
+}
+.nav-item .unread {
+    margin-left: auto;
+}
+.tabs button {
+    position: relative;
+}
+.tabs .unread {
+    position: absolute;
+    top: 2px;
+    left: calc(50% + 4px);
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 12.5px;
+}
+#noticeList h2 {
+    font: 800 21px/1.2 var(--big);
+    margin: 26px 0 10px;
+}
+.notice-list {
+    display: grid;
+    gap: 8px;
+}
+.nt {
+    display: grid;
+    grid-template-columns: 50px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 14px;
+    padding: 12px 16px 12px 12px;
+    border-radius: 22px;
+    background: var(--soft);
+    position: relative;
+}
+.nt.new {
+    background: color-mix(in srgb, var(--acc) 20%, var(--bg));
+}
+.nt .face {
+    width: 50px;
+    height: 50px;
+}
+.nt .face .ic {
+    width: 24px;
+    height: 24px;
+}
+.nt p {
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+.nt p + p {
+    color: var(--mut);
+    font-size: 14.5px;
+    margin-top: 2px;
+}
+.nt.new p + p {
+    color: color-mix(in srgb, var(--ink) 78%, transparent);
+}
+.nt time {
+    color: var(--mut);
+    font-size: 14px;
+    white-space: nowrap;
+}
+.nt.new time {
+    color: var(--ink);
+}
+.nt .open::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: 22px;
+}
+.nt .open {
+    text-align: left;
+    font-weight: inherit;
+}
+.nt .open:focus-visible {
+    outline: 0;
+}
+.nt .open:focus-visible::after {
+    outline: 4px solid var(--acc);
+    outline-offset: -4px;
+}
+.nt .answer {
+    grid-column: 2/-1;
+    margin-top: 8px;
+    position: relative;
+    z-index: 1;
+}
+
+/* ==================== SÖREIM, ITALJAIM: MEGOSZTÓ GOMB ==================== */
+.brew .share {
+    position: absolute;
+    z-index: 2;
+    top: 10px;
+    right: 10px;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--bg);
+    color: var(--ink);
+    transition:
+        transform 0.35s var(--spring),
+        background 0.2s;
+}
+.brew .share:hover {
+    transform: scale(1.1);
+    background: var(--acc);
+    color: var(--onacc);
+}
+.brew .share.is-out {
+    background: var(--acc);
+    color: var(--onacc);
+}
+.brew .view-btn {
+    max-width: min(8.2em, 100% - 44px);
+}
+.brews .brew .gl {
+    height: 150px;
+}
+.dr .brew .share {
+    top: 32px;
+    right: 32px;
+}
+.dr .brew .view-btn {
+    max-width: min(8.2em, 100% - 68px);
+}
+.dr .brews .brew .gl {
+    height: 122px;
+}
+.view-list .brew {
+    padding-right: 66px;
+}
+.view-list .brew .view-btn {
+    max-width: none;
+}
+.view-list .brew .share {
+    top: calc(50% - 23px);
+    right: 10px;
+    background: none;
+}
+.view-list .brew .share.is-out {
+    color: var(--acc);
+}
+.view-list .brew .share:hover {
+    background: var(--bg);
+    color: var(--ink);
+}
+.view-list .brews .brew .gl {
+    height: 70px;
+}
+.view-list .dr .brews .brew .gl {
+    height: 66px;
+}
+.action-buttons-cell .is-out {
+    color: var(--acc);
+}
+/* gépen a négy gomb is annyi helyen fér el a táblázatban, mint korábban három */
+@media (min-width: 1001px) {
+    .action-buttons-cell {
+        font-size: 0;
+    }
+    .action-buttons-cell .icb {
+        width: 29px;
+    }
+}
+
+/* ==================== EGY MEGOSZTOTT TESZT ==================== */
+.feed {
+    display: grid;
+    grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
+    gap: 20px;
+    align-items: start;
+}
+.feed > div {
+    display: grid;
+    gap: 20px;
+}
+.post {
+    border-radius: 30px;
+    background: var(--soft);
+    overflow: hidden;
+}
+.post.new {
+    animation: land 0.9s var(--spring) both;
+}
+.by {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 14px 10px 14px 16px;
+}
+.by > div {
+    flex: 1;
+    margin-left: 8px;
+    line-height: 1.3;
+    font-size: 14px;
+    color: var(--mut);
+}
+.by button.nick {
+    font: 800 18px/1.2 var(--big);
+    color: var(--ink);
+    display: block;
+    text-align: left;
+    overflow-wrap: anywhere;
+}
+.by button.nick:hover {
+    color: var(--acc);
+}
+.pour {
+    position: relative;
+    display: block;
+    margin: 0 8px;
+    padding: 20px 22px 22px;
+    min-height: 204px;
+    border-radius: 24px;
+    background: var(--c);
+    color: var(--on);
+    --edge: #26120a;
+    --glass: #ffffff59;
+    overflow: hidden;
+}
+.drink .pour {
+    border-radius: 24px 120px 24px 24px;
+}
+.pour h3 {
+    max-width: 68%;
+    margin: 3px 0 12px;
+    font: 900 clamp(27px, 3.2vw, 36px)/1 var(--big);
+    letter-spacing: -0.02em;
+    overflow-wrap: break-word;
+}
+/* összecsukva csak a név és a pont marad */
+.rest {
+    display: grid;
+    grid-template-rows: 1fr;
+    transition:
+        grid-template-rows 0.45s var(--ease),
+        visibility 0.45s;
+}
+.rest > div {
+    min-height: 0;
+    overflow: hidden;
+}
+.folded .rest {
+    grid-template-rows: 0fr;
+    visibility: hidden;
+}
+.toggle .ic {
+    transition: transform 0.4s var(--spring);
+}
+.folded .toggle .ic {
+    transform: rotate(180deg);
+}
+.pour .slim {
+    display: none;
+}
+.folded .pour {
+    min-height: 0;
+    padding-block: 12px 14px;
+    margin-bottom: 8px;
+}
+.folded.drink .pour {
+    border-radius: 24px 50px 24px 24px;
+}
+.folded .pour h3 {
+    margin: 1px 0 0;
+    font-size: 23px;
+    max-width: calc(100% - 120px);
+}
+.folded .pour .facts-line,
+.folded .cupw b {
+    display: none;
+}
+.folded .pour .cupw,
+.folded.drink .pour .cupw {
+    width: 33px;
+    right: 20px;
+    bottom: 10px;
+}
+.folded .pour .slim {
+    display: block;
+    position: absolute;
+    right: 64px;
+    top: 50%;
+    transform: translateY(-50%);
+    font: 900 32px/1 var(--big);
+}
+.pour p {
+    max-width: 62%;
+    font-weight: 600;
+    font-size: 15px;
+    line-height: 1.45;
+}
+.pour .cupw {
+    position: absolute;
+    right: 22px;
+    bottom: -8px;
+    width: 118px;
+}
+.drink .pour .cupw {
+    right: 30px;
+    bottom: 8px;
+    width: 106px;
+}
+.cupw svg {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+.cupw b {
+    position: absolute;
+    left: 50%;
+    top: var(--t);
+    transform: translate(-50%, -50%);
+    font: 900 47px/1 var(--big);
+    color: #fff;
+    paint-order: stroke;
+    -webkit-text-stroke: 9px #26120a;
+}
+.say {
+    padding: 18px 22px 0;
+    font: 700 20px/1.35 var(--big);
+    overflow-wrap: anywhere;
+}
+.sums {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px 26px;
+    padding: 20px 22px 0;
+}
+.sums h4 {
+    font: 800 16px/1.25 var(--big);
+    margin: 0 0 10px;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+}
+.lines {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+}
+.lines > div {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 8px;
+    align-items: end;
+    font-size: 14.5px;
+    line-height: 1.25;
+    font-weight: 500;
+}
+.lines dt {
+    overflow-wrap: anywhere;
+}
+.lines dd {
+    font: 800 16px/1.1 var(--big);
+}
+.lines i {
+    grid-column: 1/-1;
+    height: 9px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--ink) 13%, transparent);
+    overflow: hidden;
+}
+.lines i::before {
+    content: '';
+    display: block;
+    height: 100%;
+    width: var(--w);
+    border-radius: 9px;
+    background: var(--b, var(--c));
+    border-right: 5px solid #fff8e6;
+}
+.dots {
+    display: grid;
+    gap: 7px;
+}
+.dots > div {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 14.5px;
+    font-weight: 500;
+}
+.dots span {
+    flex: 1;
+}
+.dots i {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 30%, transparent);
+}
+.dots i.on {
+    background: var(--b, var(--c));
+    box-shadow: none;
+}
+.sums .more {
+    margin-top: 18px;
+}
+.sums .wide {
+    grid-column: 1/-1;
+}
+.sums .wide .lines {
+    grid-template-columns: 1fr 1fr;
+    gap: 9px 26px;
+}
+.sums .wide .dots {
+    grid-template-columns: 1fr 1fr;
+    gap: 7px 26px;
+}
+.post .tags {
+    gap: 6px;
+}
+.post .tags span {
+    padding: 5px 13px;
+    font-size: 14px;
+}
+.acts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 18px 14px 14px;
+}
+.cheers {
+    min-height: 48px;
+    padding: 0 18px 0 12px;
+    border-radius: 24px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    background: color-mix(in srgb, var(--ink) 11%, transparent);
+    transition:
+        background 0.25s,
+        color 0.25s;
+}
+.cheers svg {
+    width: 34px;
+    height: 30px;
+    overflow: visible;
+}
+.cheers g {
+    transform-box: fill-box;
+    transform-origin: 50% 90%;
+    transition: transform 0.3s var(--spring);
+}
+.cheers:hover g:first-child {
+    transform: rotate(7deg);
+}
+.cheers:hover g:last-child {
+    transform: rotate(-7deg);
+}
+.cheers[aria-pressed='true'] {
+    background: var(--acc);
+    color: var(--onacc);
+}
+.cheers.clink g:first-child {
+    animation: clinkl 0.5s var(--ease);
+}
+.cheers.clink g:last-child {
+    animation: clinkr 0.5s var(--ease);
+}
+@keyframes clinkl {
+    0% {
+        transform: translateX(-9px) rotate(-22deg);
+    }
+    45% {
+        transform: translateX(3px) rotate(15deg);
+    }
+}
+@keyframes clinkr {
+    0% {
+        transform: translateX(9px) rotate(22deg);
+    }
+    45% {
+        transform: translateX(-3px) rotate(-15deg);
+    }
+}
+.acts .too {
+    min-height: 48px;
+    padding: 0 16px;
+    border-radius: 24px;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ink) 25%, transparent);
+}
+.acts .too:hover {
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.acts .icb {
+    margin-left: auto;
+}
+.cheers.still {
+    cursor: default;
+}
+.post.new .pour {
+    outline: 4px solid var(--acc);
+    outline-offset: -4px;
+}
+.mine-note {
+    padding: 12px 22px 0;
+    font-size: 14px;
+    color: var(--mut);
+}
+.none {
+    padding: 40px 16px;
+    text-align: center;
+}
+.none .gl {
+    height: 130px;
+    display: block;
+    margin: auto;
+}
+.none h3 {
+    font: 900 26px/1.1 var(--big);
+    margin: 12px 0 6px;
+}
+
+/* telefonon a hosszabb menüpont is kiférjen */
+.fab-container {
+    width: max-content;
+}
+
+/* ==================== FELHASZNÁLÓNÉV ==================== */
+.nickf {
+    position: relative;
+}
+.nickf::before {
+    content: '@';
+    position: absolute;
+    left: 16px;
+    top: 0;
+    bottom: 0;
+    display: grid;
+    place-items: center;
+    font: 800 19px/1 var(--big);
+    color: var(--mut);
+    pointer-events: none;
+}
+.nickf .fld {
+    padding-left: 40px;
+    padding-right: 48px;
+    font-weight: 700;
+}
+.nickf .ic {
+    position: absolute;
+    right: 14px;
+    top: calc(50% - 12px);
+    color: var(--good);
+    opacity: 0;
+    transform: scale(0.3);
+    transition: 0.3s var(--spring);
+}
+.nickf.ok .ic {
+    opacity: 1;
+    transform: none;
+}
+.nick-msg {
+    font-size: 14.5px;
+    min-height: 1.5em;
+    color: var(--mut);
+}
+.nick-msg.bad {
+    color: var(--danger);
+    font-weight: 600;
+}
+.nick-msg.good {
+    color: var(--good);
+    font-weight: 600;
+}
+.ideas-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.ideas-row button {
+    min-height: 44px;
+    padding: 0 16px;
+    border-radius: 22px;
+    font-weight: 600;
+    background: var(--soft);
+}
+.ideas-row button:hover {
+    background: var(--line);
+}
+
+/* A régi felhasználó, amíg nincs neve, csak ezt látja */
+.gate {
+    position: fixed;
+    inset: 0;
+    z-index: 38;
+    overflow: auto;
+    color: var(--ink);
+}
+.gate .top {
+    height: 60px;
+}
+.gate .top nav {
+    padding-left: 16px;
+}
+.gate .in {
+    position: relative;
+    z-index: 2;
+    min-height: calc(100% - 60px);
+    max-width: 1040px;
+    margin: auto;
+    padding: 100px 16px 40px;
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+    gap: 20px clamp(20px, 5vw, 70px);
+    align-items: center;
+}
+.gate h1 {
+    font-weight: 900;
+    font-size: clamp(36px, 5.4vw, 60px);
+    line-height: 1;
+    text-wrap: balance;
+}
+.gate .in form {
+    display: grid;
+    gap: 14px;
+}
+.gate .in form > p {
+    max-width: 46ch;
+    font-weight: 500;
+}
+.gate .in .fld {
+    min-height: 58px;
+    font-size: 20px;
+    background: var(--bg);
+}
+.gate .in .nickf::before {
+    font-size: 22px;
+}
+.gate .in .nick-msg {
+    color: var(--ink);
+}
+.gate .in .nick-msg.bad {
+    color: #ffc2ae;
+}
+.gate .in .ideas-row button {
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+}
+.gate .mugw {
+    justify-self: center;
+    width: min(100%, 330px);
+}
+.gate .mugw .num {
+    font-size: clamp(30px, 4vw, 46px);
+    -webkit-text-stroke-width: 8px;
+}
+.gate .out {
+    font-weight: 600;
+    text-decoration: underline;
+    min-height: 44px;
+    justify-self: start;
+}
+:root[data-mode='light'] .gate .in .nick-msg.bad {
+    color: #8d1408;
+}
+
+/* ==================== MEGOSZTÁS ABLAK ==================== */
+.pick-list {
+    display: grid;
+    gap: 8px;
+    max-height: 46vh;
+    overflow: auto;
+    padding: 3px;
+    margin: -3px;
+}
+.pick-list button {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 16px 8px 12px;
+    border-radius: 18px;
+    text-align: left;
+    background: var(--soft);
+    line-height: 1.3;
+}
+.pick-list button:hover {
+    background: var(--line);
+}
+.pick-list .gl {
+    height: 54px;
+}
+.pick-list b {
+    font: 800 19px/1.15 var(--big);
+    display: block;
+    overflow-wrap: anywhere;
+}
+.pick-list small {
+    color: var(--mut);
+    font-size: 14px;
+}
+.pick-list > button > strong {
+    font: 900 24px/1 var(--big);
+}
+.ways {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+.ways button {
+    padding: 18px;
+    border-radius: 24px;
+    text-align: left;
+    background: var(--soft);
+    display: grid;
+    gap: 6px;
+    align-content: start;
+    transition: transform 0.35s var(--spring);
+}
+.ways button:hover {
+    transform: translateY(-4px);
+}
+.ways button:first-child {
+    background: var(--acc);
+    color: var(--onacc);
+}
+.ways b {
+    font: 900 22px/1.1 var(--big);
+}
+.ways span {
+    font-size: 15px;
+    line-height: 1.4;
+}
+.opt {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    justify-content: space-between;
+}
+.opt p {
+    color: var(--mut);
+    font-size: 14.5px;
+}
+.back {
+    margin: 0 0 0 -10px;
+}
+.back[hidden] {
+    display: none;
+}
+.back + h2 {
+    flex: 1;
+}
+.parts {
+    display: grid;
+    gap: 12px;
+}
+.parts .seg {
+    justify-self: start;
+}
+.parts .chip {
+    gap: 7px;
+    padding-left: 12px;
+    font-size: 15px;
+}
+.parts .chip .ic {
+    width: 18px;
+    height: 18px;
+    stroke-width: 3;
+}
+.parts .chip[aria-pressed='false'] {
+    color: var(--mut);
+}
+.post-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: 26px;
+    align-items: start;
+}
+.post-cols > div:first-child {
+    display: grid;
+    gap: 16px;
+    position: sticky;
+    top: 0;
+}
+.post-cols h3 {
+    margin-bottom: 10px;
+}
+.cards {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+}
+.cards button {
+    display: grid;
+    gap: 7px;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.2;
+    text-align: center;
+    align-content: start;
+}
+.cards canvas,
+.big-card canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 9/16;
+    background: #3a1609;
+}
+.cards canvas {
+    border-radius: 10px;
+}
+.cards [aria-pressed='true'] canvas {
+    box-shadow:
+        0 0 0 3px var(--bg),
+        0 0 0 6px var(--acc);
+}
+.big-card {
+    width: min(100%, 330px, 50vh);
+    margin: auto;
+}
+.big-card canvas {
+    border-radius: 22px;
+    box-shadow: 0 16px 40px #0007;
+}
+.share-cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 26px;
+    align-items: center;
+}
+.share-cols > div:last-child {
+    display: grid;
+    gap: 16px;
+}
+
+/* ==================== KISEBB KÉPERNYŐK ==================== */
+@media (max-width: 820px) {
+    .gate .in {
+        grid-template-columns: minmax(0, 1fr);
+        padding-top: 72px;
+        gap: 6px;
+        align-content: start;
+    }
+    .gate .mugw {
+        width: 128px;
+        order: -1;
+    }
+    .share-cols,
+    .post-cols {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .post-cols > div:first-child {
+        position: static;
+    }
+    .big-card {
+        width: min(74%, 270px);
+    }
+}
+@media (max-width: 560px) {
+    .who .fig {
+        margin-left: 0;
+    }
+    .sums {
+        gap: 18px 18px;
+        padding-inline: 18px;
+    }
+    .say {
+        padding-inline: 18px;
+    }
+    .sums .wide .dots {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    #user-community-content .bar > .btn {
+        flex: none;
+        width: 50px;
+        padding: 0;
+    }
+    #user-community-content .bar.second .fld {
+        flex: 1 1 130px;
+        padding-right: 30px;
+    }
+    .add {
+        padding: 0;
+        width: 44px;
+        justify-content: center;
+    }
+    .who .add {
+        width: auto;
+        padding: 0 15px 0 12px;
+    }
+    .nt {
+        grid-template-columns: 44px minmax(0, 1fr);
+        gap: 2px 12px;
+    }
+    .nt .face {
+        width: 44px;
+        height: 44px;
+        grid-row: span 2;
+        align-self: start;
+    }
+    .nt time {
+        grid-column: 2;
+        font-size: 13.5px;
+    }
+    .feed-head {
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+    .feed-head p {
+        flex-basis: 100%;
+    }
+    .feed-head p:empty,
+    .feed-head p.hint {
+        display: none;
+    }
+    .feed-head {
+        margin-top: -10px;
+    }
+    .notice-kinds {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+        margin-inline: -16px;
+        padding: 2px 16px;
+    }
+    .notice-kinds .chip {
+        flex: none;
+    }
+    .pour h3 {
+        max-width: min(68%, 100% - 100px);
+    }
+    .pour .cupw {
+        width: 100px;
+        right: 14px;
+    }
+    .drink .pour .cupw {
+        width: 92px;
+        right: 22px;
+    }
+    .cupw b {
+        font-size: 40px;
+    }
+    .friend .answer {
+        grid-column: 2/-1;
+        margin-bottom: 8px;
+    }
+    .ways {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .acts .too {
+        padding: 0 13px;
+    }
+    #user-community-content .find {
+        flex: 1 1 0;
+    }
+}
+
+@media (max-width: 380px) {
+    .pour {
+        padding-inline: 18px;
+    }
+    .pour h3 {
+        font-size: 23px;
+        max-width: calc(100% - 80px);
+    }
+    .pour p {
+        font-size: 14px;
+        max-width: calc(100% - 80px);
+    }
+    .pour .cupw,
+    .drink .pour .cupw {
+        width: 82px;
+        right: 12px;
+    }
+    .cupw b {
+        font-size: 34px;
+        -webkit-text-stroke-width: 7px;
+    }
+}
+
+/* Üzenet gombbal: a „Visszavonás” megnyomható */
+.toast button {
+    font-weight: 700;
+    text-decoration: underline;
+    min-height: 36px;
+    margin: -6px 0;
+    pointer-events: auto;
+}
