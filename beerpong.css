@@ -2,7 +2,7 @@
    A két csapat színe végig ugyanaz: piros és kék. */
 .pong,
 #beerpong-root {
-    --re: #e8553a;
+    --red: #e8553a;
     --blue: #6f84f5;
     --wood: #dfae6c;
     --wood2: #d6a25e;
