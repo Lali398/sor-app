@@ -28,6 +28,7 @@
         <link rel="stylesheet" href="styles.css" />
         <link rel="stylesheet" href="recap.css" />
         <link rel="stylesheet" href="beerpong.css" />
+        <link rel="stylesheet" href="community.css" />
         <!-- Külső könyvtárak: a defer miatt nem tartják fel az oldal megjelenését -->
         <script
             defer
@@ -58,6 +59,12 @@
     <body>
         <!-- Ikonkészlet: <svg class="ic"><use href="#i-név"></use></svg> -->
         <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+            <symbol id="i-bell" viewBox="0 0 24 24">
+                <path d="M6 10a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7zM10 20.5a2.3 2.3 0 0 0 4 0" />
+            </symbol>
+            <symbol id="i-mate" viewBox="0 0 24 24">
+                <path d="M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20a7 7 0 0 1 13-3.5M19 7v6M16 10h6" />
+            </symbol>
             <symbol id="i-beer" viewBox="0 0 24 24">
                 <path
                     d="M6 8h10v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1zM16 11h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-2M6 8a3 3 0 0 1 1-5 4 4 0 0 1 7 0 3 3 0 0 1 2 5M9.5 12v5M12.5 12v5"
@@ -375,6 +382,23 @@
                                 ><input class="fld" type="text" id="registerName" required autocomplete="name" />
                             </div>
                             <div class="input-group">
+                                <label for="registerUsername">Felhasználónév</label>
+                                <div class="nickf">
+                                    <input
+                                        class="fld"
+                                        type="text"
+                                        id="registerUsername"
+                                        required
+                                        maxlength="20"
+                                        autocomplete="off"
+                                        autocapitalize="none"
+                                        spellcheck="false"
+                                        aria-describedby="registerUsernameMsg"
+                                    /><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg>
+                                </div>
+                                <p class="nick-msg" id="registerUsernameMsg" aria-live="polite"></p>
+                            </div>
+                            <div class="input-group">
                                 <label for="registerEmail">E-mail-cím</label
                                 ><input class="fld" type="email" id="registerEmail" required autocomplete="email" />
                             </div>
@@ -444,6 +468,12 @@
                     <button type="button" class="nav-item" data-tab-content="user-drinks-content">
                         <svg class="ic" aria-hidden="true"><use href="#i-drink"></use></svg><span class="label">Italjaim</span>
                     </button>
+                    <button type="button" class="nav-item" data-tab-content="user-community-content">
+                        <svg class="ic" aria-hidden="true"><use href="#i-users"></use></svg><span class="label">Közösség</span>
+                    </button>
+                    <button type="button" class="nav-item" data-tab-content="user-notices-content">
+                        <svg class="ic" aria-hidden="true"><use href="#i-bell"></use></svg><span class="label">Értesítések</span><span class="unread" data-unread hidden></span>
+                    </button>
                     <button type="button" class="nav-item" data-tab-content="user-recommendations-content">
                         <svg class="ic" aria-hidden="true"><use href="#i-horn"></use></svg><span class="label">Ajánlások</span>
                     </button>
@@ -504,6 +534,7 @@
                                 <b id="headerStreakCount">0</b>hetes széria
                             </div>
                         </div>
+                        <div class="fig" id="communityFigures" hidden></div>
                     </div>
                 </header>
                 <div class="sheet">
@@ -965,6 +996,80 @@
                         </p>
                     </div>
 
+                    <!-- KÖZÖSSÉG: a kártyákat a community.js rajzolja -->
+                    <div class="main-tab-pane" id="user-community-content">
+                        <div class="bar">
+                            <div class="find">
+                                <svg class="ic" aria-hidden="true"><use href="#i-find"></use></svg><input
+                                    class="fld"
+                                    type="search"
+                                    id="communityFind"
+                                    placeholder="Sör, íz, hely, @név"
+                                    aria-label="Keresés a megosztott tesztek között"
+                                    autocomplete="off"
+                                /><button
+                                    type="button"
+                                    class="find-clear"
+                                    id="communityFindClear"
+                                    data-com="find-clear"
+                                    aria-label="Keresés törlése"
+                                    hidden
+                                >
+                                    <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
+                                </button>
+                            </div>
+                            <button type="button" class="btn" data-com="share-feed" aria-label="Megosztok egy tesztet">
+                                <svg class="ic" aria-hidden="true"><use href="#i-upload"></use></svg><span class="hide-sm">Megosztok egy tesztet</span>
+                            </button>
+                        </div>
+                        <div class="bar second">
+                            <div class="seg" role="group" aria-label="Kinek a tesztjei">
+                                <button type="button" data-com="scope" data-value="" aria-pressed="true">Mindenki</button
+                                ><button type="button" data-com="scope" data-value="friends" aria-pressed="false">Barátok</button
+                                ><button type="button" data-com="scope" data-value="mine" aria-pressed="false">Sajátjaim</button>
+                            </div>
+                            <select class="fld" id="communityKind" aria-label="Sör vagy ital">
+                                <option value="">Sör és ital</option>
+                                <option value="beer">Csak sör</option>
+                                <option value="drink">Csak ital</option>
+                            </select>
+                            <select class="fld" id="communityOrder" aria-label="Sorrend">
+                                <option value="mix">Friss és vegyes</option>
+                                <option value="new">Legújabb</option>
+                                <option value="score">Legjobb pont</option>
+                                <option value="cheers">Legtöbb koccintás</option>
+                            </select>
+                        </div>
+                        <div id="communityPerson"></div>
+                        <div class="feed-head">
+                            <p id="communityInfo" aria-live="polite"></p>
+                            <button type="button" id="communityFriends" data-com="manage-friends" hidden>
+                                <svg class="ic" aria-hidden="true"><use href="#i-mate"></use></svg><span></span></button
+                            ><button type="button" id="communityFold" data-com="fold-all" hidden>
+                                <svg class="ic" aria-hidden="true"><use href="#i-up"></use></svg><span></span>
+                            </button>
+                        </div>
+                        <div class="feed" id="communityFeed"></div>
+                        <p class="feed-more"><button type="button" class="btn g" id="communityMore" data-com="more" hidden></button></p>
+                    </div>
+
+                    <!-- ÉRTESÍTÉSEK -->
+                    <div class="main-tab-pane" id="user-notices-content">
+                        <div class="chips notice-kinds" role="group" aria-label="Mit mutasson">
+                            <button type="button" class="chip" data-com="notice-kind" data-value="" aria-pressed="true">Mind</button
+                            ><button type="button" class="chip" data-com="notice-kind" data-value="friends" aria-pressed="false">
+                                Barátok</button
+                            ><button type="button" class="chip" data-com="notice-kind" data-value="likes" aria-pressed="false">
+                                Koccintás és szavazat</button
+                            ><button type="button" class="chip" data-com="notice-kind" data-value="reports" aria-pressed="false">
+                                Jelentések</button
+                            ><button type="button" class="chip" data-com="notice-kind" data-value="account" aria-pressed="false">
+                                Fiók
+                            </button>
+                        </div>
+                        <div id="noticeList"></div>
+                    </div>
+
                     <!-- SÖRPONG: a tartalmát a beerpong.js építi fel, a meccs a #pong rétegen fut -->
                     <div class="main-tab-pane" id="user-beerpong-content"><div id="beerpong-root"></div></div>
 
@@ -972,6 +1077,50 @@
                     <div class="main-tab-pane" id="user-account-content">
                         <section class="narrow">
                             <header class="card-header" hidden></header>
+                            <h2 class="h2">Felhasználónév</h2>
+                            <form id="usernameForm" class="box" novalidate>
+                                <label for="usernameField">Ezen a néven látnak a többiek</label>
+                                <div class="nick-row">
+                                    <div class="nickf">
+                                        <input
+                                            class="fld"
+                                            type="text"
+                                            id="usernameField"
+                                            maxlength="20"
+                                            autocomplete="off"
+                                            autocapitalize="none"
+                                            spellcheck="false"
+                                            aria-describedby="usernameFieldMsg"
+                                        /><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg>
+                                    </div>
+                                    <button type="submit" class="btn">
+                                        <span class="btn-text">Mentés</span
+                                        ><span class="btn-loading"><span class="spinner"></span></span>
+                                    </button>
+                                </div>
+                                <p class="nick-msg" id="usernameFieldMsg" aria-live="polite"></p>
+                            </form>
+                            <h2 class="h2" id="friendsTitle">Barátaim</h2>
+                            <div class="box">
+                                <form id="friendForm" novalidate>
+                                    <label for="friendName">Barát jelölése felhasználónév alapján</label>
+                                    <div class="nick-row">
+                                        <div class="nickf">
+                                            <input
+                                                class="fld"
+                                                type="text"
+                                                id="friendName"
+                                                maxlength="21"
+                                                autocomplete="off"
+                                                autocapitalize="none"
+                                                spellcheck="false"
+                                            />
+                                        </div>
+                                        <button type="submit" class="btn">Jelölöm</button>
+                                    </div>
+                                </form>
+                                <div id="friendList"></div>
+                            </div>
                             <h2 class="h2">Jelszó módosítása</h2>
                             <form id="changePasswordForm" class="stack box">
                                 <div class="input-group">
@@ -1036,8 +1185,9 @@
                                 <div class="setting-info">
                                     <h4>Nyilvános profil és toplista</h4>
                                     <p>
-                                        Ha bekapcsolod, a neved, a rangod és az értékelési statisztikáid megjelennek a toplistán, és más
-                                        bejelentkezett felhasználók megnyithatják a profilodat. Alapból ki van kapcsolva.
+                                        Ha bekapcsolod, a felhasználóneved, a rangod és az értékelési statisztikáid megjelennek a toplistán, és
+                                        más bejelentkezett felhasználók megnyithatják a profilodat. Alapból ki van kapcsolva. A rangodat a
+                                        Beállításokban rejtheted el.
                                         <strong>Az e-mail-címed soha nem nyilvános.</strong>
                                     </p>
                                     <p><a href="adatvedelem.html" target="_blank" rel="noopener">Adatvédelmi tájékoztató</a></p>
@@ -1048,7 +1198,7 @@
                             <div class="setting-item">
                                 <div class="setting-info">
                                     <h4>Végleges törlés</h4>
-                                    <p>Minden söröd, italod és eredményed törlődik. Nem vonható vissza.</p>
+                                    <p>Minden söröd, italod, megosztásod és eredményed törlődik. Nem vonható vissza.</p>
                                 </div>
                                 <button type="button" class="btn danger" id="deleteUserBtn">Fiókom törlése</button>
                             </div>
@@ -1076,6 +1226,15 @@
                                 ></label>
                             </div>
                             <div class="setting-item">
+                                <div class="setting-info">
+                                    <h4>Rang megjelenítése</h4>
+                                    <p>Kikapcsolva se te, se mások nem látják a rangodat a neved mellett.</p>
+                                </div>
+                                <label class="switch"
+                                    ><input type="checkbox" id="showBadgeToggle" checked /><span class="slider"></span
+                                ></label>
+                            </div>
+                            <div class="setting-item" id="badgeSetting">
                                 <div class="setting-info">
                                     <h4>Rang a neved mellett</h4>
                                     <p>A már elért rangjaid közül választhatsz.</p>
@@ -1318,6 +1477,9 @@
                         <svg class="ic" aria-hidden="true"><use href="#i-drink"></use></svg><span>Ital hozzáadása</span
                         ><kbd class="hotkey-badge"></kbd>
                     </button>
+                    <button type="button" class="fab-option" data-com="share-menu">
+                        <svg class="ic" aria-hidden="true"><use href="#i-upload"></use></svg><span>Teszt megosztása</span>
+                    </button>
                     <button type="button" class="fab-option" data-action="rec" onclick="openRecModal()">
                         <svg class="ic" aria-hidden="true"><use href="#i-horn"></use></svg><span>Ajánlás írása</span
                         ><kbd class="hotkey-badge"></kbd>
@@ -1339,12 +1501,12 @@
                 <button type="button" data-tab-link="user-beers-content">
                     <svg class="ic" aria-hidden="true"><use href="#i-beer"></use></svg>Söreim
                 </button>
-                <button type="button" data-tab-link="user-stats-content">
-                    <svg class="ic" aria-hidden="true"><use href="#i-chart"></use></svg>Stat
+                <button type="button" data-tab-link="user-community-content">
+                    <svg class="ic" aria-hidden="true"><use href="#i-users"></use></svg>Közösség
                 </button>
                 <span></span>
-                <button type="button" data-tab-link="user-achievements-content">
-                    <svg class="ic" aria-hidden="true"><use href="#i-cap"></use></svg>Kupakok
+                <button type="button" data-tab-link="user-notices-content">
+                    <svg class="ic" aria-hidden="true"><use href="#i-bell"></use></svg>Értesítő<span class="unread" data-unread hidden></span>
                 </button>
                 <button type="button" data-menu-open>
                     <svg class="ic" aria-hidden="true"><use href="#i-dots"></use></svg>Több
@@ -1896,6 +2058,8 @@
                     <div class="row">
                         <button type="button" class="btn" data-view-action="taste" data-kind="beer">
                             <svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Újrakóstoltam</button
+                        ><button type="button" class="btn g" data-view-action="share" data-kind="beer">
+                            <svg class="ic" aria-hidden="true"><use href="#i-upload"></use></svg>Megosztás</button
                         ><button type="button" class="btn g" data-view-action="edit" data-kind="beer">
                             <svg class="ic" aria-hidden="true"><use href="#i-edit"></use></svg>Szerkesztés</button
                         ><button type="button" class="btn g" data-view-action="delete" data-kind="beer">
@@ -1956,6 +2120,8 @@
                     <div class="row">
                         <button type="button" class="btn" data-view-action="taste" data-kind="drink">
                             <svg class="ic" aria-hidden="true"><use href="#i-plus"></use></svg>Újrakóstoltam</button
+                        ><button type="button" class="btn g" data-view-action="share" data-kind="drink">
+                            <svg class="ic" aria-hidden="true"><use href="#i-upload"></use></svg>Megosztás</button
                         ><button type="button" class="btn g" data-view-action="edit" data-kind="drink">
                             <svg class="ic" aria-hidden="true"><use href="#i-edit"></use></svg>Szerkesztés</button
                         ><button type="button" class="btn g" data-view-action="delete" data-kind="drink">
@@ -2371,7 +2537,7 @@
             <div class="modal-content small">
                 <header class="dh"><h2>Frissültek a szabályzatok</h2></header>
                 <p>
-                    Fejlesztettünk az alkalmazáson, ezért frissítettük az
+                    Mostantól megoszthatod a tesztjeidet a közösségben, és barátokat is jelölhetsz. Ezért frissítettük az
                     <a href="adatvedelem.html" target="_blank" rel="noopener">Adatvédelmi tájékoztatót</a> és az
                     <a href="aszf.html" target="_blank" rel="noopener">ÁSZF-et</a>. A további használathoz kérjük, fogadd el az új
                     feltételeket.
@@ -2497,6 +2663,22 @@
             </div>
         </div>
 
+        <!-- MEGOSZTÁS: a lépéseit a community.js rajzolja -->
+        <div class="modal-overlay" id="shareModal" role="dialog" aria-modal="true" aria-labelledby="shareTitle">
+            <div class="modal-content medium" id="shareBox" tabindex="-1">
+                <header class="dh">
+                    <button type="button" class="icb back" id="shareBack" data-com="step-back" aria-label="Vissza">
+                        <svg class="ic" aria-hidden="true"><use href="#i-left"></use></svg>
+                    </button>
+                    <h2 id="shareTitle"></h2>
+                    <button type="button" class="icb" data-com="share-close" aria-label="Bezárás">
+                        <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
+                    </button>
+                </header>
+                <div id="shareBody" class="stack"></div>
+            </div>
+        </div>
+
         <div class="modal-overlay" id="featureAnnouncementModal" role="dialog" aria-modal="true">
             <div class="modal-content small center">
                 <div class="pod mini">
@@ -2510,7 +2692,7 @@
                 <div class="notice">
                     <svg class="ic" aria-hidden="true"><use href="#i-lock"></use></svg
                     ><span
-                        >Alapból nem látszol. Ha bekapcsolod, a neved, a rangod és a statisztikáid láthatók lesznek a többi felhasználónak,
+                        >Alapból nem látszol. Ha bekapcsolod, a felhasználóneved, a rangod és a statisztikáid láthatók lesznek a többieknek,
                         <strong>az e-mail-címed soha</strong>. A Fiókom oldalon bármikor átállíthatod.</span
                     >
                 </div>
@@ -2678,12 +2860,54 @@
             <div class="modal-content small" tabindex="-1"></div>
         </div>
 
+        <!-- FELHASZNÁLÓNÉV: akinek még nincs, az belépés után csak ezt látja -->
+        <div class="gate pint" id="usernameGate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
+            <canvas data-n="40"></canvas>
+            <div class="top">
+                <nav><span class="logo">Sörapp</span></nav>
+                <div class="foam"></div>
+            </div>
+            <div class="in">
+                <div class="mugw" id="gateMug"></div>
+                <form id="gateForm" novalidate>
+                    <h1 id="gateTitle">Hogy hívjunk?</h1>
+                    <p>
+                        Kell egy felhasználónév, mielőtt továbbmész. A közösségben és a toplistán ezt látják a többiek a teljes neved
+                        helyett.
+                    </p>
+                    <div class="input-group">
+                        <label for="gateUsername">Felhasználónév</label>
+                        <div class="nickf">
+                            <input
+                                class="fld"
+                                type="text"
+                                id="gateUsername"
+                                maxlength="20"
+                                autocomplete="off"
+                                autocapitalize="none"
+                                spellcheck="false"
+                                aria-describedby="gateUsernameMsg"
+                            /><svg class="ic" aria-hidden="true"><use href="#i-check"></use></svg>
+                        </div>
+                        <p class="nick-msg" id="gateUsernameMsg" aria-live="polite"></p>
+                    </div>
+                    <div class="ideas-row" id="gateIdeas" role="group" aria-label="Ötletek"></div>
+                    <button type="submit" class="btn auth-btn">
+                        <span class="btn-text">Mentés és tovább</span><span class="btn-loading"><span class="spinner"></span></span>
+                    </button>
+                    <button type="button" class="out" id="gateLogout">Kijelentkezés</button>
+                </form>
+            </div>
+        </div>
+
         <!-- Az ui.js rajzaira a többi szkript épít, ezért az az első -->
         <script src="ui.js"></script>
         <script src="types.js"></script>
         <script src="rating.js"></script>
         <script src="history.js"></script>
         <script src="offline.js"></script>
+        <script src="share.js"></script>
+        <script src="community.js"></script>
         <script src="js.js"></script>
         <script src="beerpong-core.js"></script>
         <script src="beerpong-data.js"></script>
