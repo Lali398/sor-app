@@ -96,7 +96,7 @@
 </head>
 <body>
     <div class="container">
-        <h1>Adatvédelmi Tájékoztató <span class="update-badge">Frissítve: 2026. 07. 11.</span></h1>
+        <h1>Adatvédelmi Tájékoztató <span class="update-badge">Frissítve: 2026. 12. 29.</span></h1>
         <p><strong>Hatálybalépés dátuma:</strong> 2026. június 21.</p>
 
         <h2>1. Az Adatkezelők</h2>
@@ -111,7 +111,8 @@
         <h2>2. A Kezelt Adatok Köre</h2>
         <h3>a) Regisztráció és Fiókhasználat során megadott adatok:</h3>
         <ul>
-            <li><strong>Felhasználónév:</strong> Azonosításra szolgál az alkalmazáson belül.</li>
+            <li><strong>Teljes név:</strong> Megszólításra és azonosításra szolgál. Más felhasználók a felhasználónevét látják helyette.</li>
+            <li><strong>Felhasználónév:</strong> Ezen a néven jelenik meg a többi felhasználó előtt (közösség, toplista, ajánlások, ötletek). Nem kell a valódi nevét tartalmaznia, és a "Fiókom" menüpontban bármikor módosítható. Aki korábban felhasználónév nélkül regisztrált, a következő belépéskor választ egyet.</li>
             <li><strong>E-mail cím:</strong> Kapcsolattartás, jelszó-helyreállítás és egyedi azonosítás.</li>
             <li><strong>Jelszó (Hash):</strong> Kizárólag titkosított formában (bcrypt) tároljuk. Visszafejteni nem tudjuk.</li>
             <li><strong>Google Fiók Adatok:</strong> Amennyiben a "Bejelentkezés Google-lel" opciót választja, vagy fiókját összeköti Google fiókjával, rendszerünk eltárolja a Google által biztosított egyedi azonosítót (Google User ID), az Ön nevét és e-mail címét. <strong>Fontos:</strong> A Google jelszavához alkalmazásunk SOHA nem fér hozzá.</li>
@@ -126,7 +127,7 @@
         
         <h3>2.1. Regisztrációs és Profil adatok</h3>
         <ul>
-            <li><strong>Személyes adatok:</strong> Teljes név, E-mail cím.</li>
+            <li><strong>Személyes adatok:</strong> Teljes név, felhasználónév, e-mail cím.</li>
             <li><strong>Biztonsági adatok:</strong> 
                 <ul>
                     <li>Jelszó (kizárólag titkosított "hash" formában).</li>
@@ -143,15 +144,17 @@
             <li><strong>Közösségi ajánlások:</strong> Az Ön által ajánlott termékek adatai.<br><em>Megjegyzés: Amennyiben "Anonim" módban küld be ajánlást vagy ötletet, az e-mail címét a rendszer a háttérben akkor is tárolja a jogosultság ellenőrzése (pl. csak Ön törölhesse a saját bejegyzését) végett, de a nyilvános listában nem jeleníti meg.</em>
             </li>
             <li><strong>Ötletláda:</strong> A fejlesztésre vonatkozó javaslatok.</li>
+            <li><strong>Közösségi megosztások, barátok és értesítések:</strong> részletesen a 2.6. pontban.</li>
             <li><strong>Hibajelentések:</strong> A segítségkérés során megadott név, e-mail cím és üzenet tartalma.</li>
         </ul>
 
         <h3>2.3. Publikus Profil és Toplista</h3>
         <p>Az alkalmazás közösségi funkciókat tartalmaz: a bejelentkezett felhasználók számára elérhető egy <strong>közösségi toplista</strong>, valamint az azon szereplő felhasználók <strong>publikus profilja</strong>.</p>
         <ul>
-            <li><strong>Más bejelentkezett felhasználók számára látható adatok:</strong> felhasználónév, kiválasztott rang (Badge), a megszerzett eredmények (achievementek) száma, az értékelések darabszáma és átlagpontszáma, heti sorozat (streak) adatok, a legjobbra értékelt sörök/italok (név, típus, pontszám), kedvenc sörtípus és kedvenc helyszín, valamint az első értékelés dátuma.</li>
+            <li><strong>Más bejelentkezett felhasználók számára látható adatok:</strong> felhasználónév, kiválasztott rang (Badge, ha a megjelenítése be van kapcsolva), a megszerzett eredmények (achievementek) száma, az értékelések darabszáma és átlagpontszáma, heti sorozat (streak) adatok, a legjobbra értékelt sörök/italok (név, típus, pontszám), kedvenc sörtípus és kedvenc helyszín, valamint az első értékelés dátuma.</li>
             <li><strong>SOHA nem nyilvános:</strong> az e-mail cím, a jelszó és egyéb biztonsági adatok (2FA, helyreállító kód), a szöveges jegyzetek, valamint a fogyasztásnapló adatai. A profilok megjelenítése egy technikai azonosítóval történik, amelyből az e-mail cím nem fejthető vissza.</li>
             <li><strong>Hozzájárulás (Opt-in):</strong> A publikus profil és a toplistán való megjelenés <strong>alapértelmezetten KI van kapcsolva</strong>. Az adatok más felhasználók számára kizárólag akkor válnak láthatóvá, ha Ön a funkciót a <strong>"Fiókom"</strong> menüpontban (vagy az erről szóló alkalmazáson belüli értesítésben) kifejezetten bekapcsolja. A hozzájárulás bármikor, azonnali hatállyal visszavonható ugyanezen kapcsolóval — ezt követően Ön nem jelenik meg a toplistán, és a profilja más felhasználók számára nem érhető el.</li>
+            <li><strong>Rang elrejtése:</strong> A "Beállítások" menüpontban a "Rang megjelenítése" kapcsolóval a rang mindenhol elrejthető. Kikapcsolt állapotban a rendszer nem küldi el más felhasználóknak.</li>
             <li>A toplista és a publikus profilok kizárólag <strong>bejelentkezett (regisztrált) felhasználók</strong> számára érhetők el, a nyílt internet felől nem.</li>
             <li>A kitiltott (banned) fiókok automatikusan nem jelennek meg a toplistán és profiljuk nem elérhető.</li>
         </ul>
@@ -172,12 +175,25 @@
         </ul>
         <p><strong>Fontos:</strong> A fenti adatok kizárólag az Ön fiókjához kötötten kerülnek tárolásra és érhetők el. Más felhasználók – a toplista opt-in rendszerétől eltérően – ezeket az adatokat nem láthatják és nem érhetik el.</p>
 
+        <h3>2.6. Közösség: megosztott tesztek, barátok, értesítések</h3>
+        <ul>
+            <li><strong>Megosztott tesztek:</strong> Egy értékelés kizárólag akkor kerül ki a "Közösség" oldalra, ha Ön azt külön megosztja. A többi értékelése rejtve marad. A megosztásnál mindig látszik a felhasználóneve, a rangja (ha a megjelenítése be van kapcsolva), az ital neve, típusa és összpontszáma, valamint a megosztás ideje.</li>
+            <li><strong>Ön dönti el, mi látszódjon még:</strong> a részpontszámok, a típus szempontjai, az ízprofil, az ízjegyek, a jegyzet, az alkoholtartalom, a hely és a kóstolás dátuma egyenként ki- és bekapcsolható. A kikapcsolt adatokat a rendszer nem küldi el más felhasználóknak.</li>
+            <li><strong>Ki láthatja:</strong> kizárólag a bejelentkezett felhasználók, a nyílt internet felől nem érhető el. Az e-mail címe és a teljes neve nem jelenik meg.</li>
+            <li><strong>Módosítás és törlés:</strong> Ha Ön szerkeszti a megosztott értékelést, a közösségben lévő példány is frissül. A megosztást bármikor törölheti: ekkor a többiek elől azonnal eltűnik, tíz percig még visszavonható, ezután a tárolt példánya is törlődik. Az értékelés törlésével a megosztása is megszűnik.</li>
+            <li><strong>Koccintások:</strong> Eltároljuk, hogy Ön melyik megosztásra koccintott. A koccintások száma mindenki számára látható, a megosztó értesítésben látja a koccintó felhasználónevét.</li>
+            <li><strong>Barátok:</strong> Eltároljuk a barátjelöléseket és a barátságokat. Ezeket csak a két érintett fél látja. A jelölés, a barátság és a visszautasítás kizárólag az Ön kérésére jön létre vagy szűnik meg; a visszautasításról a jelölőt nem értesítjük.</li>
+            <li><strong>Értesítések:</strong> Az Önt érintő eseményekről (barátjelölés, barát új megosztása, koccintás, szavazat, jelentés és annak eredménye, új eredmény, megvalósult ötlet, jelszó- és biztonsági beállítások módosulása) alkalmazáson belüli értesítés készül. Csak Ön látja, legfeljebb 90 napig őrizzük meg. Ha valaki az Ön tartalmát jelenti, erről értesítést kap, de a bejelentő személyét nem közöljük.</li>
+            <li><strong>Megosztás képként:</strong> A más alkalmazásokba (például Snapchat, Instagram) szánt kép az Ön eszközén készül el. A képet nem töltjük fel és nem tároljuk. Azt, hogy hová továbbítja, Ön választja ki a készüléke megosztó ablakában; onnantól az adott szolgáltató adatkezelési szabályai érvényesek. A felhasználóneve a képről kikapcsolható.</li>
+        </ul>
+
         <h2>3. Az Adatkezelés Célja</h2>
         <ul>
             <li><strong>Azonosítás és Biztonság:</strong> Belépés biztosítása, fiók védelme (jelszó, 2FA, helyreállító kód), jogosulatlan hozzáférés megakadályozása.</li>
             <li><strong>Szolgáltatás nyújtása:</strong> Értékelések, ajánlások és ötletek tárolása, rendszerezése, megjelenítése és visszakereshetősége.</li>
             <li><strong>Gamifikáció:</strong> A felhasználói élmény növelése eredmények (achievementek) és rangok kiosztásával az aktivitás alapján.</li>
             <li><strong>Közösségi funkciók (Toplista és Publikus Profil):</strong> A közösségi élmény erősítése a felhasználók aktivitási statisztikáinak összehasonlíthatóvá tételével. Ez a funkció kizárólag az Ön kifejezett hozzájárulásával (bekapcsolásával) működik, a 2.3. pontban leírtak szerint, és a hozzájárulás bármikor visszavonható.</li>
+            <li><strong>Közösség:</strong> Az Ön által megosztott tesztek megjelenítése a többi felhasználónak, barátságok kezelése, a barátok tartalmainak előrébb sorolása, valamint tájékoztatás az Önt érintő eseményekről, a 2.6. pontban leírtak szerint.</li>
             <li><strong>Sörpong Aréna:</strong> A meccsek, bajnokságok és egyéni/csapat statisztikák nyilvántartása, valamint a játékos-lista (roster) kezelése a funkció rendeltetésszerű működéséhez.</li>
             <li><strong>Kapcsolattartás:</strong> Válaszadás a beküldött hibajelentésekre.</li>
             <li><strong>Közösségi biztonság és Moderáció:</strong> A közösségi irányelvek betartatása, a szabályszegő tartalmak kiszűrése, panaszkezelés és a felhasználók védelme a zaklatástól vagy sértő tartalmaktól.</li>
@@ -197,7 +213,7 @@
             <tbody>
                 <tr>
                     <td>Fiók létrehozása, működtetése és a belépés biztosítása</td>
-                    <td>Név, e-mail cím, jelszó (hash), helyreállító kód, 2FA titkos kulcs</td>
+                    <td>Név, felhasználónév, e-mail cím, jelszó (hash), helyreállító kód, 2FA titkos kulcs</td>
                     <td>Szerződés teljesítése – b) pont</td>
                     <td>A fiók törléséig</td>
                 </tr>
@@ -218,6 +234,18 @@
                     <td>Profil-statisztikák (a 2.3. pont szerint)</td>
                     <td>Hozzájárulás – a) pont</td>
                     <td>A hozzájárulás visszavonásáig vagy a fiók törléséig</td>
+                </tr>
+                <tr>
+                    <td>Tesztek megosztása a közösségben</td>
+                    <td>A megosztott értékelés Ön által kiválasztott adatai, felhasználónév, rang (a 2.6. pont szerint)</td>
+                    <td>Hozzájárulás – a) pont</td>
+                    <td>A megosztás törléséig (a törlés után legfeljebb a következő megnyitásig, a visszavonhatóság miatt) vagy a fiók törléséig</td>
+                </tr>
+                <tr>
+                    <td>Barátok, koccintások, értesítések</td>
+                    <td>Barátjelölések és barátságok, leadott koccintások, az Önt érintő események</td>
+                    <td>Szerződés teljesítése – b) pont</td>
+                    <td>Barátság és koccintás: visszavonásig vagy a fiók törléséig; értesítések: legfeljebb 90 nap</td>
                 </tr>
                 <tr>
                     <td>Biztonsági naplózás, visszaélés-megelőzés</td>
@@ -255,13 +283,14 @@
             <li><code>ageVerified</code>: A 18. életév betöltésének egyszeri ellenőrzése.</li>
             <li><code>cursor_pref_EMAIL</code>: A "Sörös kurzor" beállítási preferenciája.</li>
             <li><code>public_profile_optin_EMAIL</code>: A publikus profil és toplista-megjelenés be/ki állapota (hozzájárulás).</li>
+            <li><code>show_badge_EMAIL</code>: A rang megjelenítésének be/ki állapota.</li>
             <li><code>seen_leaderboard_announce_EMAIL</code>: A Toplista funkciót bemutató egyszeri értesítés megjelenítésének ténye.</li>
             <li><code>headerCollapsedPreference</code>: A fejléc megjelenítési állapota (nyitva/csukva).</li>
             <li><code>preferredViewMode</code>: Megjelenítési mód (Kártyák, Lista vagy Táblázat).</li>
             <li><code>preferredListLimit</code>: A listában egyszerre megjelenített elemek számának preferenciája.</li>
             <li><code>sorapp-mode</code>: A választott megjelenés (világos vagy sötét).</li>
             <li><code>fabHotkeys</code>: A gyorsműveleti (lebegő) gomb megjelenítési preferenciája.</li>
-            <li><code>policy_accepted_2025_google_login</code>: Annak jelzése, hogy Ön az ÁSZF/Adatvédelmi Tájékoztató adott verzióját elfogadta (az ismételt értesítés elkerülésére).</li>
+            <li><code>policy_accepted_2026_community</code>: Annak jelzése, hogy Ön az ÁSZF/Adatvédelmi Tájékoztató adott verzióját elfogadta (az ismételt értesítés elkerülésére).</li>
             <li><code>cookieConsentSeen</code>: Süti tájékoztató elfogadásának ténye.</li>
             <li><code>bp_cache_EMAIL</code>: A Sörpong Aréna adatainak (játékoslista, meccsek, bajnokságok) offline gyorsítótára, amely internetkapcsolat hiányában is biztosítja a hozzáférést a legutóbb szinkronizált adatokhoz. Az „EMAIL" tag az aktuálisan bejelentkezett felhasználó e-mail-címét jelöli.</li>
             <li><code>bp_active_EMAIL</code>: Egy folyamatban lévő, de még be nem fejezett sörpong meccs ideiglenes mentése, az oldalbetöltések közötti állapotmegőrzés érdekében. Meccs befejezésekor vagy elvetésekor automatikusan törlődik.</li>
@@ -282,7 +311,7 @@
             <li><strong>Google LLC (Google Auth):</strong> Hitelesítési szolgáltató. A Google bejelentkezés használatakor az Ön azonosítása a Google szerverein történik, alkalmazásunk csak egy megerősítést (token) kap az eredményről. A Google bejelentkezést kiszolgáló kliensoldali szkript (Google Identity Services) az alkalmazás minden oldalbetöltésekor betöltődik a Google szervereiről, ezért – a CDN-ekhez hasonlóan, technikai szükségszerűségből – a Google ekkor megkaphatja az Ön IP-címét akkor is, ha Ön végül nem a Google bejelentkezést használja. <a href="https://policies.google.com/privacy" target="_blank">Google Adatvédelmi Irányelvek</a>.</li>
             <li><strong>Vercel Inc.:</strong> Az alkalmazás szerveroldali kódjának futtatása és hosztolása.</li>
             <li><strong>Kliens oldali könyvtárak (CDN):</strong> Az alkalmazás a megjelenítéshez külső könyvtárakat tölt be tartalomkézbesítő hálózatokról (CDN): Chart.js és canvas-confetti (jsDelivr), html2canvas (Cloudflare cdnjs), SheetJS/xlsx (SheetJS CDN). Maguk a könyvtárak az adatokat helyben, a felhasználó eszközén dolgozzák fel, és nem küldik külső szerverre; a betöltésükkor azonban a CDN szolgáltató – technikai szükségszerűségből – megkapja a felhasználó IP-címét. A könyvtárak rögzített verziójúak és integritás-ellenőrzéssel (SRI) védettek.</li>
-            <li><strong>Betűtípus:</strong> A "Poppins" betűtípust az alkalmazás a saját szerveréről (önhosztolva) szolgálja ki, így annak betöltése nem továbbít adatot harmadik fél (pl. Google Fonts) felé.</li>
+            <li><strong>Betűtípus:</strong> A "Figtree" és a "Gabarito" betűtípust az alkalmazás a saját szerveréről (önhosztolva) szolgálja ki, így annak betöltése nem továbbít adatot harmadik fél (pl. Google Fonts) felé.</li>
         </ul>
 
         <h3>6.1. Adattovábbítás az Európai Unión kívülre</h3>
@@ -298,6 +327,7 @@
             <li>A regisztrációs adatait (beleértve a 2FA kulcsokat, a helyreállító kódot és a Google fiók kapcsolatot).</li>
             <li>Az összes rögzített sör- és italértékelését, valamint a fogyasztásnaplóját.</li>
             <li>A beküldött ötleteit és ajánlásait, valamint az Ön által leadott szavazatokat.</li>
+            <li>A közösségben megosztott tesztjeit, a barátságait és barátjelöléseit, a leadott koccintásait, valamint az értesítéseit.</li>
             <li>A megszerzett eredményeit és rangjait.</li>
             <li>Az Ön által beküldött hibajelentéseket, valamint azokat a moderációs jelentéseket, amelyekben Ön bejelentőként vagy érintettként szerepel.</li>
             <li>A Sörpong Aréna összes adatát: a játékoslistát (roster), az összes rögzített meccset és bajnokságot.</li>
