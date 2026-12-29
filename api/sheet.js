@@ -321,63 +321,100 @@ const allColumns = (columns) => `A:${columnLetter(Object.keys(columns).length - 
 // Sörök és italok a korábbi változataik nélkül: ahol azok nem kellenek, ne is töltődjenek le
 const itemColumns = (columns) => `A:${columnLetter(columns.details)}`;
 
-// A táblázat hiányzó részeinek pótlása: a régi munkalapok új oszlopai, illetve az OWN_SHEETS lapjai
-async function missingParts() {
+// A munkalapok adatai a nevük szerint. A Táblázat a tartományokban nem különbözteti meg a kis- és nagybetűt
+// ('vendég sör teszt'!A:Q is jó), ezért a név itt sem számíthat betűre pontosan.
+const titleKey = (title) => title.normalize('NFC').trim().toLowerCase();
+
+async function readSheetList() {
     const { data } = await spreadsheets().get(
         inSpreadsheet({ fields: 'sheets.properties(sheetId,title,gridProperties.columnCount)' })
     );
-    const existing = new Map(data.sheets.map(({ properties }) => [properties.title, properties]));
-    const newColumns = [ITEMS.beer, ITEMS.drink, { sheet: SHEET.users, columns: USER }].flatMap(
-        ({ sheet, columns }) => {
-            const { sheetId, gridProperties } = existing.get(sheet);
-            const length = Object.keys(columns).length - gridProperties.columnCount;
-            return length > 0 ? { appendDimension: { sheetId, dimension: 'COLUMNS', length } } : [];
-        }
+    const sheets = new Map(
+        data.sheets.map(({ properties: { sheetId, title, gridProperties } }) => [
+            titleKey(title),
+            { sheetId: sheetId ?? 0, columnCount: gridProperties?.columnCount ?? 0 }
+        ])
     );
-    const newSheets = Object.entries(OWN_SHEETS)
-        .filter(([title]) => !existing.has(title))
-        .flatMap(([title, headers]) => {
-            const sheetId = crypto.randomInt(1, 2 ** 31 - 1);
-            const gridProperties = { rowCount: 1000, columnCount: headers.length, frozenRowCount: 1 };
-            const values = headers.map((stringValue) => ({ userEnteredValue: { stringValue } }));
-            return [
-                { addSheet: { properties: { sheetId, title, gridProperties } } },
-                {
-                    updateCells: {
-                        start: { sheetId, rowIndex: 0, columnIndex: 0 },
-                        rows: [{ values }],
-                        fields: 'userEnteredValue'
-                    }
-                }
-            ];
-        });
-    return [...newColumns, ...newSheets];
+    const find = (title) => sheets.get(titleKey(title));
+    return {
+        find,
+        has: (title) => Boolean(find(title)),
+        // Azonosító nélkül a Táblázat a 0-s, vagyis egy másik lapot módosítaná
+        idOf: (title) =>
+            find(title)?.sheetId ?? fail(500, `A(z) „${title}” munkalap nem található a Google Táblázatban.`)
+    };
 }
+
+// A régi munkalapok új oszlopai, és azok a lapok, amelyeket a szerver magának hoz létre (OWN_SHEETS)
+function missingColumns(list) {
+    return [ITEMS.beer, ITEMS.drink, { sheet: SHEET.users, columns: USER }].flatMap(({ sheet, columns }) => {
+        const found = list.find(sheet);
+        const length = Object.keys(columns).length - (found?.columnCount || Infinity);
+        return length > 0 ? { appendDimension: { sheetId: found.sheetId, dimension: 'COLUMNS', length } } : [];
+    });
+}
+function newSheet([title, headers]) {
+    const sheetId = crypto.randomInt(1, 2 ** 31 - 1);
+    const gridProperties = { rowCount: 1000, columnCount: headers.length, frozenRowCount: 1 };
+    const values = headers.map((stringValue) => ({ userEnteredValue: { stringValue } }));
+    return [
+        { addSheet: { properties: { sheetId, title, gridProperties } } },
+        {
+            updateCells: {
+                start: { sheetId, rowIndex: 0, columnIndex: 0 },
+                rows: [{ values }],
+                fields: 'userEnteredValue'
+            }
+        }
+    ];
+}
+
+// A táblázat hiányzó részeinek pótlása. Minden rész külön kérés, így egy hiba nem viszi magával a többit.
+async function addMissingParts() {
+    const list = await readSheetList();
+    const sheets = Object.entries(OWN_SHEETS).filter(([title]) => !list.has(title));
+    for (const requests of [missingColumns(list), ...sheets.map(newSheet)]) {
+        try {
+            if (requests.length > 0) await applyRequests(requests);
+        } catch (error) {
+            // Az „already exists” azt jelenti, hogy egy másik kérés közben már létrehozta
+            if (!/already exists/i.test(error.message))
+                console.error('A táblázat bővítése nem sikerült:', error.message);
+        }
+    }
+}
+
+const isMissingSheet = ({ message }) => /unable to parse range/i.test(message);
 
 // Ha egy művelet hiányzó oszlop vagy munkalap miatt bukik el, pótolja, és újra megpróbálja
 async function withAllColumns(request) {
     try {
         return await request();
     } catch (error) {
-        if (!/exceeds grid limits|unable to parse range/i.test(error.message)) throw error;
-        const requests = await missingParts(); // üres, ha közben egy másik kérés már pótolta
-        try {
-            if (requests.length > 0) await applyRequests(requests);
-        } catch (failure) {
-            if (!/already exists/i.test(failure.message)) throw failure;
-        }
+        if (!isMissingSheet(error) && !/exceeds grid limits/i.test(error.message)) throw error;
+        await addMissingParts();
         return request();
     }
 }
 
 // Több munkalap olvasása egyetlen kéréssel: readSheets([SHEET.users, 'A:O'], ...) → sorok tömbjei
 async function readSheets(...sources) {
-    const { data } = await withAllColumns(() =>
-        spreadsheets().values.batchGet(
-            inSpreadsheet({ ranges: sources.map(([sheet, range]) => `'${sheet}'!${range}`) })
-        )
-    );
-    return data.valueRanges.map(({ values }) => values || []);
+    const read = async (list) => {
+        const { data } = await spreadsheets().values.batchGet(
+            inSpreadsheet({ ranges: list.map(([sheet, range]) => `'${sheet}'!${range}`) })
+        );
+        return data.valueRanges.map(({ values }) => values || []);
+    };
+    try {
+        return await withAllColumns(() => read(sources));
+    } catch (error) {
+        // Ha a közösség lapjait nem lehet létrehozni, azok üresek, de a többi funkció ettől még működjön
+        const isOwn = ([sheet]) => Object.hasOwn(OWN_SHEETS, sheet);
+        const others = sources.filter((source) => !isOwn(source));
+        if (!isMissingSheet(error) || others.length === sources.length) throw error;
+        const rows = others.length > 0 ? await read(others) : [];
+        return sources.map((source) => (isOwn(source) ? [] : rows.shift()));
+    }
 }
 const readSheet = async (sheet, range) => (await readSheets([sheet, range]))[0];
 
@@ -414,11 +451,6 @@ const writeCells = (...changes) =>
         )
     );
 
-async function readSheetIds() {
-    const { data } = await spreadsheets().get(inSpreadsheet({ fields: 'sheets.properties(sheetId,title)' }));
-    return new Map(data.sheets.map(({ properties }) => [properties.title, properties.sheetId]));
-}
-
 // Sorok törlésének utasításai. Alulról felfelé halad, hogy a fentebbi sorszámok ne csússzanak el,
 // és ugyanannyi üres sort tesz a lap aljára, hogy a lap mérete ne fogyjon.
 function deleteRowRequests(sheetId, indexes) {
@@ -439,7 +471,7 @@ function deleteRowRequests(sheetId, indexes) {
 const applyRequests = (requests) => spreadsheets().batchUpdate(inSpreadsheet({ requestBody: { requests } }));
 
 async function deleteRows(sheet, indexes) {
-    const sheetId = (await readSheetIds()).get(sheet);
+    const sheetId = (await readSheetList()).idOf(sheet);
     await applyRequests(deleteRowRequests(sheetId, indexes));
 }
 
@@ -1738,8 +1770,8 @@ const userActions = {
 
     // Minden munkalap egyetlen, oszthatatlan művelettel tisztul: félig törölt fiók nem maradhat
     async DELETE_USER(body, { email }) {
-        const sheetIds = await readSheetIds();
-        const targets = PERSONAL_DATA.filter(({ sheet }) => sheetIds.has(sheet));
+        const list = await readSheetList();
+        const targets = PERSONAL_DATA.filter(({ sheet }) => list.has(sheet));
         const contents = await readSheets(
             ...targets.map(({ sheet, emails, votes }) => {
                 const lastColumn = Math.max(...emails, votes?.voters ?? 0);
@@ -1748,7 +1780,7 @@ const userActions = {
         );
 
         const requests = targets.flatMap(({ sheet, emails, votes }, i) => {
-            const sheetId = sheetIds.get(sheet);
+            const sheetId = list.idOf(sheet);
             const rows = contents[i];
             const withdrawn = votes ? rows.flatMap((row, n) => withdrawVoteRequest(sheetId, votes, row, n, email)) : [];
             const ownRows = rows.flatMap((row, n) => (emails.some((column) => row[column] === email) ? n : []));
@@ -2491,6 +2523,23 @@ async function runAction(req) {
     return fail(400, 'Ismeretlen művelet.');
 }
 
+// Váratlan hibánál a részletek csak a naplóba kerülnek, a felhasználó egy rövid kódot kap, amiből kiderül az oka
+function explainError(error) {
+    const googleStatus = Number(error.status ?? error.response?.status) || 0;
+    if (googleStatus === 429) {
+        return { status: 503, message: 'Most túl sokan használják egyszerre az appot. Próbáld újra egy perc múlva!' };
+    }
+    if (isMissingSheet(error)) {
+        const sheets = Object.keys(OWN_SHEETS).join(', ');
+        return {
+            status: 500,
+            message: `Hiányzó munkalap a Google Táblázatban. Hozd létre kézzel, üresen is jó: ${sheets}. (Hibakód: LAP)`
+        };
+    }
+    const code = googleStatus ? `G${googleStatus}` : error.name || 'ISMERETLEN';
+    return { status: 500, message: `Szerverhiba történt, kérlek próbáld újra később. (Hibakód: ${code})` };
+}
+
 export default async function handler(req, res) {
     if (req.method !== 'POST') return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
 
@@ -2506,6 +2555,7 @@ export default async function handler(req, res) {
     } catch (error) {
         if (error instanceof ApiError) return res.status(error.status).json({ error: error.message, ...error.details });
         console.error(`API hiba (${req.body?.action}):`, error.stack || error);
-        return res.status(500).json({ error: 'Szerverhiba történt, kérlek próbáld újra később.' });
+        const { status, message } = explainError(error);
+        return res.status(status).json({ error: message });
     }
 }
