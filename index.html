@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="hu" data-mode="dark">
+<!-- data-opens: a megjelenés ideje; addig a visszaszámláló látszik (launch.js) -->
+<html lang="hu" data-mode="dark" data-opens="2027-01-01T00:00:00+01:00">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
         <meta name="theme-color" content="#f3dcb2" />
-        <title>Sör És Ital Alkalmazás</title>
+        <title>Italapp</title>
         <meta name="description" content="Sör- és italértékelő napló: pontozz, jegyzetelj, és kövesd a statisztikáidat egy helyen." />
         <!-- A mentett világos/sötét mód még a kirajzolás előtt; alapból sötét -->
         <script>
@@ -12,9 +13,17 @@
             try {
                 document.documentElement.dataset.mode = localStorage.getItem('sorapp-mode') === 'light' ? 'light' : 'dark';
             } catch {}
+            // Megjelenés előtt csak a visszaszámláló látszik, kivéve ahol az admin PIN-nel már eltüntették (launch.js).
+            // A /?szamlalo címmel ott is visszahozható
+            try {
+                if (location.search.includes('szamlalo')) localStorage.removeItem('launchSkipped');
+                if (Date.now() < Date.parse(document.documentElement.dataset.opens) && !localStorage.getItem('launchSkipped')) {
+                    document.documentElement.classList.add('is-closed');
+                }
+            } catch {}
         </script>
         <!-- Megosztási előnézet -->
-        <meta property="og:title" content="Sör És Ital Alkalmazás" />
+        <meta property="og:title" content="Italapp" />
         <meta property="og:image" content="https://xn--srapp-jua.hu/logo.png" />
         <meta property="og:image:type" content="image/png" />
         <meta property="og:image:width" content="512" />
@@ -29,6 +38,8 @@
         <link rel="stylesheet" href="recap.css" />
         <link rel="stylesheet" href="beerpong.css" />
         <link rel="stylesheet" href="community.css" />
+        <link rel="stylesheet" href="launch.css" />
+        <link rel="stylesheet" href="tour.css" />
         <!-- Külső könyvtárak: a defer miatt nem tartják fel az oldal megjelenését -->
         <script
             defer
@@ -157,12 +168,34 @@
         <div id="beerCursor" class="beer-cursor-img"></div>
 
         <!-- ==================== VENDÉG NÉZET ==================== -->
+        <!-- Visszaszámláló a megjelenésig; utána a launch.js kiveszi az oldalból -->
+        <div id="launch">
+            <canvas aria-hidden="true"></canvas>
+            <div class="launch-head">
+                <div class="launch-bar">
+                    <span class="logo">Italapp</span>
+                    <div class="foam"></div>
+                </div>
+                <h1>Éjfélkor nyitunk</h1>
+                <p>Sör- és italértékelő, neked és a barátaidnak</p>
+            </div>
+            <p class="launch-note">Most a pohárban: <b></b><span>Koppints másik italért. Csak 18 éven felülieknek</span></p>
+            <div role="timer"></div>
+            <!-- Ötször gyorsan a logóra koppintva jön elő: az admin PIN eltünteti a számlálót ezen az eszközön -->
+            <form class="launch-pin" hidden>
+                <label for="launchPin">Admin PIN</label>
+                <input class="fld" type="password" id="launchPin" inputmode="numeric" autocomplete="off" />
+                <p role="alert"></p>
+                <button type="submit" class="btn">Számláló eltüntetése</button>
+                <button type="button" class="btn g">Mégse</button>
+            </form>
+        </div>
         <div class="guest-view" id="guestView">
             <section class="pint hero pad">
                 <canvas data-n="60"></canvas>
                 <div class="top hero-top">
                     <nav class="pad">
-                        <span class="logo">Sörapp</span
+                        <span class="logo">Italapp</span
                         ><button type="button" class="icb" data-mode-btn aria-label="Világos megjelenés"></button
                         ><button type="button" class="btn g hide-sm" data-auth-open="login">Bejelentkezés</button
                         ><button type="button" class="btn" data-auth-open="register">Regisztráció</button>
@@ -317,7 +350,7 @@
                 <footer>
                     <a href="adatvedelem.html" target="_blank" rel="noopener">Adatvédelmi tájékoztató</a
                     ><a href="aszf.html" target="_blank" rel="noopener">ÁSZF</a
-                    ><button type="button" id="guestSupportBtn">Segítség kérése</button><span>© 2026 Sörapp, csak 18 éven felülieknek</span>
+                    ><button type="button" id="guestSupportBtn">Segítség kérése</button><span>© 2026 Italapp, csak 18 éven felülieknek</span>
                 </footer>
             </section>
 
@@ -456,7 +489,7 @@
         <div class="app" id="userView" style="display: none">
             <aside class="side">
                 <div class="side-head">
-                    <span class="logo">Sörapp</span
+                    <span class="logo">Italapp</span
                     ><button type="button" class="icb side-close" data-menu-close aria-label="Menü bezárása">
                         <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
                     </button>
@@ -512,7 +545,7 @@
                     <canvas data-n="34"></canvas>
                     <div class="top">
                         <nav>
-                            <span class="logo">Sörapp</span
+                            <span class="logo">Italapp</span
                             ><button type="button" class="icb" data-mode-btn aria-label="Világos megjelenés"></button
                             ><button type="button" class="icb" id="headerToggleBtn" aria-label="Fejléc összecsukása vagy kinyitása">
                                 <svg class="ic" aria-hidden="true"><use href="#i-up"></use></svg></button
@@ -1267,6 +1300,13 @@
                                     <option value="all">Összes</option>
                                 </select>
                             </div>
+                            <div class="setting-item">
+                                <div class="setting-info">
+                                    <h4>Újdonságok</h4>
+                                    <p>Nézd meg újra a bemutatót, amit az első belépéskor láttál.</p>
+                                </div>
+                                <button type="button" class="btn g sm" id="openTourBtn">Bemutató</button>
+                            </div>
                             <h2 class="h2">Biztonság</h2>
                             <div class="setting-item">
                                 <div class="setting-info">
@@ -1518,7 +1558,7 @@
         <div class="app" id="adminView" style="display: none">
             <aside class="side">
                 <div class="side-head">
-                    <span class="logo">Sörapp</span
+                    <span class="logo">Italapp</span
                     ><button type="button" class="icb side-close" data-menu-close aria-label="Menü bezárása">
                         <svg class="ic" aria-hidden="true"><use href="#i-x"></use></svg>
                     </button>
@@ -1553,7 +1593,7 @@
                     <canvas data-n="26"></canvas>
                     <div class="top">
                         <nav>
-                            <span class="logo">Sörapp</span
+                            <span class="logo">Italapp</span
                             ><button type="button" class="icb" data-mode-btn aria-label="Világos megjelenés"></button
                             ><button type="button" class="icb" id="refreshBtn" aria-label="Frissítés" title="Frissítés">
                                 <svg class="ic" aria-hidden="true"><use href="#i-refresh"></use></svg></button
@@ -2864,7 +2904,7 @@
         <div class="gate pint" id="usernameGate" role="dialog" aria-modal="true" aria-labelledby="gateTitle" hidden>
             <canvas data-n="40"></canvas>
             <div class="top">
-                <nav><span class="logo">Sörapp</span></nav>
+                <nav><span class="logo">Italapp</span></nav>
                 <div class="foam"></div>
             </div>
             <div class="in">
@@ -2902,11 +2942,13 @@
 
         <!-- Az ui.js rajzaira a többi szkript épít, ezért az az első -->
         <script src="ui.js"></script>
+        <script src="launch.js"></script>
         <script src="types.js"></script>
         <script src="rating.js"></script>
         <script src="history.js"></script>
         <script src="offline.js"></script>
         <script src="share.js"></script>
+        <script src="tour.js"></script>
         <script src="community.js"></script>
         <script src="js.js"></script>
         <script src="beerpong-core.js"></script>
