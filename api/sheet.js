@@ -1,4 +1,4 @@
-// api/sheet.js – a Sör Táblázat teljes szerveroldala (Vercel függvény, adatbázis: Google Táblázat)
+// api/sheet.js – az Italapp teljes szerveroldala (Vercel függvény, adatbázis: Google Táblázat)
 //
 // Felépítés:  1. beállítások   2. segédfüggvények   3. Google Táblázat réteg
 //             4. azonosítás    5. műveletek (nyilvános / felhasználói / admin)   6. belépési pont
@@ -576,7 +576,7 @@ const create2FATicket = (email) => signToken({ pending2FA: email }, '5m');
 
 // --- Felhasználónév ---
 const USERNAME_PATTERN = /^[\p{Script=Latin}0-9_.]{3,20}$/u;
-const RESERVED_NAMES = /^(admin|moderator|rendszer|segito|support|anonym|anonim|nevtelen|torolt)|sorapp/;
+const RESERVED_NAMES = /^(admin|moderator|rendszer|segito|support|anonym|anonim|nevtelen|torolt)|sorapp|italapp/;
 
 // Két név akkor is ugyanaz, ha csak ékezetben, nagybetűben, pontban vagy aláhúzásban tér el
 const usernameKey = (name) =>
@@ -1673,7 +1673,7 @@ const userActions = {
     async MANAGE_2FA({ subAction, code, secret }, user) {
         if (subAction === 'GENERATE') {
             const newSecret = authenticator.generateSecret(20);
-            const qrCode = await QRCode.toDataURL(authenticator.keyuri(user.email, 'SorTablazat', newSecret));
+            const qrCode = await QRCode.toDataURL(authenticator.keyuri(user.email, 'Italapp', newSecret));
             return { secret: newSecret, qrCode };
         }
         if (subAction === 'ENABLE') {
@@ -2541,6 +2541,7 @@ function explainError(error) {
 }
 
 export default async function handler(req, res) {
+    if (req.method === 'HEAD') return res.status(204).end(); // a visszaszámláló innen tudja a pontos időt
     if (req.method !== 'POST') return res.status(405).json({ error: `Method ${req.method} Not Allowed` });
 
     const missing = REQUIRED_ENV.filter((name) => !process.env[name]);
