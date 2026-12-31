@@ -1,4 +1,4 @@
-const CACHE_NAME = 'beer-app-v41';
+const CACHE_NAME = 'beer-app-v43';
 const API_CACHE_NAME = 'beer-api-cache-v3';
 const SYNC_QUEUE_DB = 'beer-sync-queue';
 const SYNC_TAG = 'beer-sync-offline';
@@ -10,6 +10,8 @@ const STATIC_ASSETS = [
     '/recap.css',
     '/beerpong.css',
     '/community.css',
+    '/launch.css',
+    '/tour.css',
     '/fonts/fonts.css',
     '/fonts/figtree-ext.woff2',
     '/fonts/figtree.woff2',
@@ -20,6 +22,8 @@ const STATIC_ASSETS = [
     '/rating.js',
     '/history.js',
     '/share.js',
+    '/launch.js',
+    '/tour.js',
     '/community.js',
     '/js.js',
     '/landing.js',
