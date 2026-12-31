@@ -1,6 +1,6 @@
 {
-  "name": "Sör És Ital Teszt App",
-  "short_name": "Sörapp",
+  "name": "Italapp",
+  "short_name": "Italapp",
   "description": "Sör és ital értékelő alkalmazás",
   "start_url": "/",
   "display": "standalone",
