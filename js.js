@@ -1,5 +1,5 @@
 /* ============================================================
-   SÖRAPP – fő alkalmazáslogika
+   ITALAPP – fő alkalmazáslogika
    Felépítés: segédfüggvények → alap UI → belépés → nézetek →
    adatok → listák → statisztika → visszatekintő → modalok →
    közösségi funkciók → beállítások → admin → indítás
@@ -863,11 +863,25 @@ document.addEventListener('DOMContentLoaded', () => {
                 (id) => ($(id).innerHTML = '<div class="recap-spinner"></div>')
             );
         }
-        loadDashboard();
-
-        setTimeout(checkPolicyUpdate, 1000);
-        setTimeout(maybeShowLeaderboardAnnouncement, 1200);
+        const enterApp = () => {
+            loadDashboard();
+            setTimeout(checkPolicyUpdate, 1000);
+            setTimeout(maybeShowLeaderboardAnnouncement, 1200);
+        };
+        // Az első belépéskor előbb az újdonságok, a kupakok és a többi ablak csak utána
+        const { email } = getUserData();
+        if (localStorage.getItem(tourSeenKey(email))) return enterApp();
+        setTimeout(() => {
+            if (getUserData()?.email !== email) return; // közben kilépett
+            SorTour.open(() => {
+                localStorage.setItem(tourSeenKey(email), 'true');
+                syncSettingsToCloud(); // másik eszközön se jöjjön elő újra
+                enterApp();
+            });
+        }, 500);
     }
+    const tourSeenKey = (email) => `tour_seen_${email}`;
+    $('openTourBtn').addEventListener('click', () => SorTour.open());
 
     function switchToAdminView() {
         showView(adminView);
@@ -2871,7 +2885,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ${SorUi.glass(best.avg, best.glass, { flat: true })}
                 </div>
                 ${rows.map(([label, value]) => `<div class="share-row"><span>${label}</span><b>${escapeHtml(value)}</b></div>`).join('')}
-                <div class="share-foot"><span>${R.uniqueTypes} stílus, ${R.uniqueLocations} helyszín, ${R.activeDays} aktív nap</span><b>Sörapp</b></div>
+                <div class="share-foot"><span>${R.uniqueTypes} stílus, ${R.uniqueLocations} helyszín, ${R.activeDays} aktív nap</span><b>Italapp</b></div>
             </div>`;
     }
 
@@ -4714,7 +4728,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     listLimit: localStorage.getItem('preferredListLimit') || '50',
                     headerCollapsed: localStorage.getItem('headerCollapsedPreference') === 'true',
                     publicProfileOptIn: isMyProfilePublic(),
-                    showBadge: isBadgeShown()
+                    showBadge: isBadgeShown(),
+                    tourSeen: Boolean(localStorage.getItem(tourSeenKey(userData.email)))
                 }
             });
         } catch (error) {
@@ -4725,13 +4740,15 @@ document.addEventListener('DOMContentLoaded', () => {
     // Csak letölt és alkalmaz, visszaküldeni nem kell
     function applyCloudSettings(settings, email) {
         if (!settings) return;
-        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn, showBadge } = settings;
+        const { cursorActive, mode, viewMode, listLimit, headerCollapsed, publicProfileOptIn, showBadge, tourSeen } =
+            settings;
         const isTrue = (value) => value === true || value === 'true';
 
         if (cursorActive !== undefined) localStorage.setItem(`cursor_pref_${email}`, isTrue(cursorActive));
         if (publicProfileOptIn !== undefined) {
             localStorage.setItem(publicProfileKey(email), isTrue(publicProfileOptIn));
         }
+        if (isTrue(tourSeen)) localStorage.setItem(tourSeenKey(email), 'true');
         if (showBadge !== undefined) localStorage.setItem(showBadgeKey(email), isTrue(showBadge));
         if (mode && mode !== SorUi.getMode()) SorUi.setMode(mode);
         if (headerCollapsed !== undefined) setHeaderCollapsed(isTrue(headerCollapsed));
