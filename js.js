@@ -4762,7 +4762,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- Adatvédelmi frissítés: új verziónál elég a kulcsot átírni ---
-    const POLICY_KEY = 'policy_accepted_2026_community';
+    const POLICY_KEY = 'policy_accepted_2027_01';
 
     function checkPolicyUpdate() {
         if (!localStorage.getItem(POLICY_KEY)) openModal('policyUpdateModal');
