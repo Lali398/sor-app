@@ -1,5 +1,5 @@
 /* ============================================================
-   SÖRAPP – látványelemek (window.SorUi)
+   ITALAPP – látványelemek (window.SorUi)
    Poharak és korsók, hab, buborékok, kupakok, csapoló jelenet,
    világos/sötét mód. Az index.html, a js.js és a többi szkript
    innen kéri a rajzokat; adatot ez a fájl nem kezel.
@@ -1186,6 +1186,7 @@ window.SorUi = (() => {
 
     return {
         LOOKS,
+        FRUITS,
         addLook,
         plainText,
         beerLook,
