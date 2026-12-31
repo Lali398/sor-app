@@ -1,5 +1,5 @@
 /* ============================================================
-   SÖRAPP – megosztókártyák (window.SorShare)
+   ITALAPP – megosztókártyák (window.SorShare)
    Egy megosztható teszt részei, és a képként megosztott kártyák.
    A képet a készülék rajzolja egy <canvas>-ra: amit az előnézet
    mutat, pontosan az lesz a kép. A szerverre nem kerül fel.
@@ -265,7 +265,7 @@ window.SorShare = (() => {
             const glassWidth = 5.6;
             const sign = size * 0.68;
             setFont(800, size, TITLE);
-            const nameWidth = widthOf('Sörapp');
+            const nameWidth = widthOf('Italapp');
             setFont(700, sign, TEXT);
             const signWidth = widthOf('18+') + 3.6;
             const nameLeft = glassWidth + 1.6;
@@ -286,7 +286,7 @@ window.SorShare = (() => {
                     ctx.fillStyle = ctx.strokeStyle = ink;
                     ctx.textAlign = 'left';
                     setFont(800, size, TITLE);
-                    ctx.fillText('Sörapp', (x + nameLeft) * unit, (middle - size / 2 + baseline(size, 1)) * unit);
+                    ctx.fillText('Italapp', (x + nameLeft) * unit, (middle - size / 2 + baseline(size, 1)) * unit);
                     setFont(700, sign, TEXT);
                     ctx.fillText('18+', (x + signLeft + 1.8) * unit, (middle - sign / 2 + baseline(sign, 1)) * unit);
                     ctx.lineWidth = 0.5 * unit;
@@ -702,7 +702,7 @@ window.SorShare = (() => {
         return new Promise((resolve, reject) => {
             canvas.toBlob((blob) => {
                 canvas.width = 0; // a nagy vászon memóriája azonnal felszabadul
-                if (blob) resolve(new File([blob], `sorapp-${slug}.png`, { type: 'image/png' }));
+                if (blob) resolve(new File([blob], `italapp-${slug}.png`, { type: 'image/png' }));
                 else reject(new Error('Nem sikerült elkészíteni a képet.'));
             }, 'image/png');
         });
