@@ -83,10 +83,50 @@
             border: 1px solid var(--line);
             text-align: left;
             vertical-align: top;
-            overflow-wrap: anywhere;
+            overflow-wrap: break-word;
         }
         table.legal th {
             background: var(--box);
+        }
+        /* Telefonon a táblázat sorai egymás alatti dobozok */
+        @media (max-width: 640px) {
+            table.legal thead {
+                display: none;
+            }
+            table.legal,
+            table.legal tbody,
+            table.legal tr,
+            table.legal td {
+                display: block;
+            }
+            table.legal tr {
+                margin-bottom: 14px;
+                padding: 14px;
+                border-radius: 16px;
+                background: var(--box);
+            }
+            table.legal td {
+                padding: 0 0 10px;
+                border: 0;
+            }
+            table.legal td:last-child {
+                padding-bottom: 0;
+            }
+            table.legal td:first-child {
+                font-weight: 700;
+            }
+            table.legal td:nth-child(2)::before {
+                content: 'Érintett adatok: ';
+            }
+            table.legal td:nth-child(3)::before {
+                content: 'Jogalap: ';
+            }
+            table.legal td:nth-child(4)::before {
+                content: 'Megőrzési idő: ';
+            }
+            table.legal td::before {
+                font-weight: 700;
+            }
         }
     </style>
     <script>
@@ -97,7 +137,7 @@
 <body>
     <div class="container">
         <h1>Adatvédelmi Tájékoztató <span class="update-badge">Frissítve: 2026. 12. 31.</span></h1>
-        <p><strong>Hatálybalépés dátuma:</strong> 2026. június 21.</p>
+        <p><strong>Hatályos:</strong> 2027. január 1-jétől. Az első változat 2026. június 21-én lépett hatályba.</p>
 
         <h2>1. Az Adatkezelők</h2>
         <p>
@@ -107,6 +147,7 @@
             <strong>Elérhetőség:</strong> A fenti e-mail címen, vagy az alkalmazás "Segítség kérése" menüpontján keresztül.
         </p>
         <p>A továbbiakban: "Adatkezelő".</p>
+        <p><strong>Közös adatkezelés:</strong> A két Adatkezelő az adatkezelés céljait és eszközeit közösen határozza meg (GDPR 26. cikk). A köztük lévő megállapodás lényege: az adatokért együtt felelnek, a kérelmeket és a megkereséseket a fenti közös e-mail címen fogadják, és bármelyikük intézheti azokat. Ön a jogait bármelyik Adatkezelővel szemben gyakorolhatja.</p>
 
         <h2>2. A Kezelt Adatok Köre</h2>
         <h3>a) Regisztráció és Fiókhasználat során megadott adatok:</h3>
@@ -121,7 +162,8 @@
         <h3>b) Technikai adatok:</h3>
         <ul>
             <li><strong>Kétlépcsős azonosítás (2FA) titkos kulcs:</strong> Ha bekapcsolja a védelmet, a hitelesítő alkalmazás szinkronizálásához szükséges kulcsot titkosítva tároljuk.</li>
-            <li><strong>Szervernaplók:</strong> Maga az alkalmazás nem gyűjt és nem tárol IP-címet, böngésződ típusát (User Agent) vagy belépési naplót. A működéshez igénybe vett tárhelyszolgáltató (Vercel) és a Google azonban – minden internetes szolgáltatáshoz hasonlóan, technikai szükségszerűségből – automatikus szervernaplót készíthet (pl. IP-cím, a kérés időpontja). Ezek kezelése és megőrzési ideje az adott szolgáltató saját adatkezelési szabályzatának hatálya alá tartozik (lásd a 6. pontot).</li>
+            <li><strong>Szervernaplók:</strong> Maga az alkalmazás nem vezet belépési naplót, nem gyűjti a böngésző típusát (User Agent), és az IP-címet nem menti el az adatbázisba. A működéshez igénybe vett tárhelyszolgáltató (Vercel) és a Google azonban – minden internetes szolgáltatáshoz hasonlóan, technikai szükségszerűségből – automatikus szervernaplót készíthet (pl. IP-cím, a kérés időpontja). Ezek kezelése és megőrzési ideje az adott szolgáltató saját adatkezelési szabályzatának hatálya alá tartozik (lásd a 6. pontot).</li>
+            <li><strong>Próbálkozások korlátozása:</strong> A visszaélések (például jelszó-próbálgatás, tömeges regisztráció) megelőzésére a szerver számolja az egymást követő próbálkozásokat. Ehhez az IP-címből, illetve az e-mail címből visszafejthetetlen lenyomatot képez. A lenyomatot és a számlálót csak a szerver átmeneti memóriája tartalmazza. A számlálót legfeljebb egy óráig vesszük figyelembe, a felhasználónév módosításánál (itt a fiókot számoljuk, nem az IP-címet) 24 óráig.</li>
             <li><strong>Technikai jelszó:</strong> Google bejelentkezés esetén rendszerünk a kompatibilitás érdekében egy véletlenszerűen generált, titkosított jelszót hoz létre a háttérben, amelyet a felhasználónak nem kell ismernie vagy használnia.</li>
         </ul>
         
@@ -136,14 +178,19 @@
                 </ul>
             </li>
             <li><strong>Gamifikáció (Játékosítás):</strong> Megszerzett eredmények (Achievements), szintek, kiválasztott rang (Badge), aktivitási statisztikák.</li>
+            <li><strong>Beállítások:</strong> A megjelenítési és adatvédelmi beállításait (például világos vagy sötét megjelenés, nézet, rang és publikus profil kapcsolója, a bemutató megtekintése) a fiókjához is elmentjük, hogy más eszközön is érvényesek legyenek.</li>
         </ul>
+        <p><strong>Kötelező megadni?</strong> A regisztrációhoz a név, a felhasználónév, az e-mail cím és a jelszó (vagy a Google-fiók) szükséges, ezek nélkül nem tudunk fiókot létrehozni. Minden más adat megadása önkéntes, a hiányuk csak az adott funkció használatát érinti.</p>
 
         <h3>2.2. Felhasználó által generált tartalom</h3>
         <ul>
-            <li><strong>Értékelések:</strong> Sörök és egyéb Italok adatai (név, típus, lelőhely, alkohol %, pontszámok, szöveges jegyzetek, dátum).</li>
-            <li><strong>Közösségi ajánlások:</strong> Az Ön által ajánlott termékek adatai.<br><em>Megjegyzés: Amennyiben "Anonim" módban küld be ajánlást vagy ötletet, az e-mail címét a rendszer a háttérben akkor is tárolja a jogosultság ellenőrzése (pl. csak Ön törölhesse a saját bejegyzését) végett, de a nyilvános listában nem jeleníti meg.</em>
+            <li><strong>Értékelések:</strong> Sörök és egyéb Italok adatai (név, típus, lelőhely, alkohol %, pontszámok, a típus szerinti szempontok, ízprofil, ízjegyek, szöveges jegyzetek, dátum).</li>
+            <li><strong>Az értékelések korábbi változatai:</strong> Ha Ön módosít egy értékelést, a régebbi változatait is megőrizzük, tételenként legfeljebb 20-at, hogy vissza tudja nézni őket. Más felhasználók ezeket nem láthatják. Az értékelés törlésével együtt a korábbi változatai is törlődnek.</li>
+            <li><strong>Fogyasztásnapló:</strong> Ha Ön használja ezt a funkciót, bejegyzésenként eltároljuk a dátumot, a sör nevét, a mennyiséget (darabszám, a pohár mérete, összesen) és az alkoholtartalmat. A használata önkéntes, más felhasználók nem láthatják.</li>
+            <li><strong>Közösségi ajánlások:</strong> Az Ön által ajánlott termékek adatai.<br><em>Megjegyzés: Amennyiben "Anonim" módban küld be ajánlást vagy ötletet, az e-mail címét (ajánlásnál a nevét is) a rendszer a háttérben akkor is tárolja a jogosultság ellenőrzése (pl. csak Ön törölhesse a saját bejegyzését) végett, de a nyilvános listában nem jeleníti meg.</em>
             </li>
             <li><strong>Ötletláda:</strong> A fejlesztésre vonatkozó javaslatok.</li>
+            <li><strong>Szavazatok:</strong> Eltároljuk, hogy Ön melyik ötletre vagy ajánlásra szavazott. A szerző csak a szavazatok számát látja, azt nem, hogy ki szavazott.</li>
             <li><strong>Közösségi megosztások, barátok és értesítések:</strong> részletesen a 2.6. pontban.</li>
             <li><strong>Hibajelentések:</strong> A segítségkérés során megadott név, e-mail cím és üzenet tartalma.</li>
         </ul>
@@ -162,8 +209,9 @@
         <h3>2.4. Moderáció és Jelentések</h3>
         <ul>
             <li><strong>Bejelentések adatai:</strong> Amennyiben Ön jelentést küld be egy tartalomról vagy felhasználóról, rendszerünk rögzíti a jelentés tárgyát, az indoklást, az Ön e-mail címét (mint bejelentő) és az érintett tartalom adatait.</li>
-            <li><strong>Fegyelmi adatok:</strong> Szabályszegés esetén a felhasználói profilhoz rögzítésre kerülnek a kapott figyelmeztetések (dátum, indok).</li>
+            <li><strong>Fegyelmi adatok:</strong> Szabályszegés esetén a felhasználói profilhoz rögzítésre kerülnek a kapott figyelmeztetések (dátum, indok). Egy figyelmeztetés hat hónapig számít bele a kitiltásba.</li>
             <li><strong>Tiltólista:</strong> Súlyos vagy ismételt szabályszegés esetén a rendszer tárolja a kitiltás tényét ("Banned" státusz).</li>
+            <li><strong>Automatizált döntés:</strong> Figyelmeztetést mindig ember, az Adatkezelő valamelyike ad ki. A második érvényes figyelmeztetéssel a rendszer automatikusan kitiltja a fiókot; Ön ilyenkor e-mailben kérheti, hogy a döntést ember vizsgálja felül. Reklámcélú profilalkotást nem végzünk.</li>
         </ul>
 
         <h3>2.5. Sörpong Aréna adatok</h3>
@@ -183,9 +231,12 @@
             <li><strong>Módosítás és törlés:</strong> Ha Ön szerkeszti a megosztott értékelést, a közösségben lévő példány is frissül. A megosztást bármikor törölheti: ekkor a többiek elől azonnal eltűnik, tíz percig még visszavonható, ezután a tárolt példánya is törlődik. Az értékelés törlésével a megosztása is megszűnik.</li>
             <li><strong>Koccintások:</strong> Eltároljuk, hogy Ön melyik megosztásra koccintott. A koccintások száma mindenki számára látható, a megosztó értesítésben látja a koccintó felhasználónevét.</li>
             <li><strong>Barátok:</strong> Eltároljuk a barátjelöléseket és a barátságokat. Ezeket csak a két érintett fél látja. A jelölés, a barátság és a visszautasítás kizárólag az Ön kérésére jön létre vagy szűnik meg; a visszautasításról a jelölőt nem értesítjük.</li>
-            <li><strong>Értesítések:</strong> Az Önt érintő eseményekről (barátjelölés, barát új megosztása, koccintás, szavazat, jelentés és annak eredménye, új eredmény, megvalósult ötlet, jelszó- és biztonsági beállítások módosulása) alkalmazáson belüli értesítés készül. Csak Ön látja, legfeljebb 90 napig őrizzük meg. Ha valaki az Ön tartalmát jelenti, erről értesítést kap, de a bejelentő személyét nem közöljük.</li>
+            <li><strong>Értesítések:</strong> Az Önt érintő eseményekről (barátjelölés, barát új megosztása, koccintás, szavazat, jelentés és annak eredménye, új eredmény, megvalósult ötlet, jelszó- és biztonsági beállítások módosulása) alkalmazáson belüli értesítés készül. Csak Ön látja. Az értesítések 90 nap után már nem jelennek meg, a lejártakat a rendszer időszakonként, összegyűjtve törli. Ha valaki az Ön tartalmát jelenti, erről értesítést kap, de a bejelentő személyét nem közöljük.</li>
             <li><strong>Megosztás képként:</strong> A más alkalmazásokba (például Snapchat, Instagram) szánt kép az Ön eszközén készül el. A képet nem töltjük fel és nem tároljuk. Azt, hogy hová továbbítja, Ön választja ki a készüléke megosztó ablakában; onnantól az adott szolgáltató adatkezelési szabályai érvényesek. A felhasználóneve a képről kikapcsolható.</li>
         </ul>
+
+        <h3>2.7. Ki fér hozzá az adataihoz?</h3>
+        <p>Az adatbázishoz a felhasználók közül senki, kizárólag a két Adatkezelő fér hozzá. Az üzemeltetéshez és a moderációhoz ők azokat az adatokat is megnézhetik, amelyeket más felhasználók nem látnak (például jegyzetek, fogyasztásnapló, bejelentések). A jelszavát és a helyreállító kódját ők sem ismerik. Az adatokat nem adjuk el, és hirdetési célra nem adjuk át senkinek.</p>
 
         <h2>3. Az Adatkezelés Célja</h2>
         <ul>
@@ -213,15 +264,15 @@
             <tbody>
                 <tr>
                     <td>Fiók létrehozása, működtetése és a belépés biztosítása</td>
-                    <td>Név, felhasználónév, e-mail cím, jelszó (hash), helyreállító kód, 2FA titkos kulcs</td>
+                    <td>Név, felhasználónév, e-mail cím, jelszó (hash), helyreállító kód, 2FA titkos kulcs, Google-azonosító, beállítások</td>
                     <td>Szerződés teljesítése – b) pont</td>
                     <td>A fiók törléséig</td>
                 </tr>
                 <tr>
-                    <td>Értékelések, ajánlások, ötletek és a fogyasztásnapló tárolása, megjelenítése</td>
+                    <td>Értékelések és korábbi változataik, ajánlások, ötletek, szavazatok és a fogyasztásnapló tárolása, megjelenítése</td>
                     <td>A felhasználó által megadott tartalmak</td>
                     <td>Szerződés teljesítése – b) pont</td>
-                    <td>A fiók törléséig, illetve amíg a felhasználó az adott bejegyzést nem törli</td>
+                    <td>A fiók törléséig, illetve amíg a felhasználó az adott bejegyzést nem törli. A fogyasztásnapló egyes bejegyzéseinek törlése e-mailben kérhető.</td>
                 </tr>
                 <tr>
                     <td>Gamifikáció (eredmények, rangok, aktivitási statisztikák)</td>
@@ -245,13 +296,13 @@
                     <td>Barátok, koccintások, értesítések</td>
                     <td>Barátjelölések és barátságok, leadott koccintások, az Önt érintő események</td>
                     <td>Szerződés teljesítése – b) pont</td>
-                    <td>Barátság és koccintás: visszavonásig vagy a fiók törléséig; értesítések: legfeljebb 90 nap</td>
+                    <td>Barátság és koccintás: visszavonásig vagy a fiók törléséig; értesítések: 90 napig láthatók, utána időszakonként, legkésőbb a fiók törlésekor töröljük</td>
                 </tr>
                 <tr>
-                    <td>Biztonsági naplózás, visszaélés-megelőzés</td>
-                    <td>IP-cím, böngésző típusa (User-Agent), belépés ideje</td>
+                    <td>Visszaélés-megelőzés (próbálkozások korlátozása)</td>
+                    <td>Az IP-cím, illetve az e-mail cím lenyomata és a próbálkozások száma</td>
                     <td>Jogos érdek – f) pont</td>
-                    <td>Maga az alkalmazás nem gyűjt és nem tárol IP-címet, böngésződ típusát (User Agent) vagy belépési naplót. Ezek kezelése és megőrzési ideje az adott szolgáltató saját adatkezelési szabályzatának hatálya alá tartozik (lásd a 6. pontot).</td>
+                    <td>Csak a szerver átmeneti memóriájában, legfeljebb a szerver újraindulásáig; egy óra (felhasználónév módosításánál 24 óra) után már nem vesszük figyelembe. A szolgáltatók saját naplóira az ő szabályzatuk érvényes (lásd a 6. pontot).</td>
                 </tr>
                 <tr>
                     <td>Sörpong Aréna adatok tárolása és megjelenítése (játékoslista, meccsek, bajnokságok)</td>
@@ -263,16 +314,17 @@
                     <td>Hibajelentések és segítségkérések kezelése</td>
                     <td>Név, e-mail cím, üzenet tartalma</td>
                     <td>Jogos érdek – f) pont, illetve szerződés – b) pont</td>
-                    <td>Fiók törléséig</td>
+                    <td>A fiók törléséig; a fiók nélkül küldött üzenetnél a feladó törlési kérelméig</td>
                 </tr>
                 <tr>
                     <td>Moderáció, figyelmeztetések és kitiltás kezelése</td>
                     <td>Jelentések adatai, figyelmeztetések, „Banned" státusz</td>
                     <td>Jogos érdek – f) pont</td>
-                    <td>Figyelmeztetések: 6 hónap; a kitiltás ténye: a fiók fennállásáig</td>
+                    <td>Jelentések: a bejelentő vagy az érintett fiókjának törléséig. Figyelmeztetések: hat hónapig érvényesek, a lejártakat a következő figyelmeztetéskor vagy a fiók törlésekor töröljük, kérésre előbb is. A kitiltás ténye: a fiók fennállásáig.</td>
                 </tr>
             </tbody>
         </table>
+        <p>A jogos érdek (f) pont) az alkalmazás és a felhasználók védelme a visszaélésektől és a szabálysértő tartalmaktól, valamint a megkeresések megválaszolása. Az ilyen adatkezelés ellen Ön tiltakozhat (lásd a 8. pontot).</p>
         <p>A megőrzési idő leteltével, illetve a fiók törlésekor az adatokat véglegesen töröljük. Amennyiben jogszabály kötelező megőrzést ír elő (például számviteli bizonylatok esetében), úgy az érintett adatokat a jogszabályban meghatározott ideig őrizzük meg.</p>
 
         <h2>4. Helyi Tárolás (Local Storage)</h2>
@@ -290,12 +342,16 @@
             <li><code>preferredViewMode</code>: Megjelenítési mód (Kártyák, Lista vagy Táblázat).</li>
             <li><code>preferredListLimit</code>: A listában egyszerre megjelenített elemek számának preferenciája.</li>
             <li><code>sorapp-mode</code>: A választott megjelenés (világos vagy sötét).</li>
+            <li><code>sorapp-rating-mode</code>: Az értékelés választott módja (gyors vagy részletes).</li>
             <li><code>fabHotkeys</code>: A gyorsműveleti (lebegő) gomb megjelenítési preferenciája.</li>
-            <li><code>policy_accepted_2026_community</code>: Annak jelzése, hogy Ön az ÁSZF/Adatvédelmi Tájékoztató adott verzióját elfogadta (az ismételt értesítés elkerülésére).</li>
+            <li><code>policy_accepted_2027_01</code>: Annak jelzése, hogy Ön az ÁSZF/Adatvédelmi Tájékoztató adott verzióját elfogadta (az ismételt értesítés elkerülésére).</li>
             <li><code>cookieConsentSeen</code>: Süti tájékoztató elfogadásának ténye.</li>
             <li><code>bp_cache_EMAIL</code>: A Sörpong Aréna adatainak (játékoslista, meccsek, bajnokságok) offline gyorsítótára, amely internetkapcsolat hiányában is biztosítja a hozzáférést a legutóbb szinkronizált adatokhoz. Az „EMAIL" tag az aktuálisan bejelentkezett felhasználó e-mail-címét jelöli.</li>
             <li><code>bp_active_EMAIL</code>: Egy folyamatban lévő, de még be nem fejezett sörpong meccs ideiglenes mentése, az oldalbetöltések közötti állapotmegőrzés érdekében. Meccs befejezésekor vagy elvetésekor automatikusan törlődik.</li>
+            <li><code>pince_titka_step</code>, <code>pince_titka_done</code>: Az alkalmazásban elrejtett meglepetés állása.</li>
+            <li><code>launchSkipped</code>: A megnyitás előtti visszaszámláló kikapcsolása (csak az üzemeltetők eszközén).</li>
         </ul>
+        <p>Az alkalmazás a saját fájljait (kód, képek, betűtípus) a böngésző gyorsítótárában is elmenti, hogy gyorsabban induljon; ez személyes adatot nem tartalmaz. Saját sütit (cookie) nem használunk, a Google bejelentkezést kiszolgáló szkript azonban a működéséhez elhelyezhet sütit. A böngészőben tárolt adatokat a böngésző beállításaiban bármikor törölheti; a kijelentkezés a <code>userToken</code> és a <code>userData</code> adatokat törli.</p>
 
         <h2>5. Adatbiztonság</h2>
         <p>Kiemelt figyelmet fordítunk a biztonságra:</p>
@@ -310,23 +366,23 @@
         <ul>
             <li><strong>Google LLC. (Google Sheets):</strong> Az adatok fizikai tárolása felhőalapú táblázatkezelőben, biztonságos Google szervereken történik.</li>
             <li><strong>Google LLC (Google Auth):</strong> Hitelesítési szolgáltató. A Google bejelentkezés használatakor az Ön azonosítása a Google szerverein történik, alkalmazásunk csak egy megerősítést (token) kap az eredményről. A Google bejelentkezést kiszolgáló kliensoldali szkript (Google Identity Services) az alkalmazás minden oldalbetöltésekor betöltődik a Google szervereiről, ezért – a CDN-ekhez hasonlóan, technikai szükségszerűségből – a Google ekkor megkaphatja az Ön IP-címét akkor is, ha Ön végül nem a Google bejelentkezést használja. <a href="https://policies.google.com/privacy" target="_blank">Google Adatvédelmi Irányelvek</a>.</li>
-            <li><strong>Vercel Inc.:</strong> Az alkalmazás szerveroldali kódjának futtatása és hosztolása.</li>
+            <li><strong>Vercel Inc.:</strong> Az alkalmazás szerveroldali kódjának futtatása és hosztolása. <a href="https://vercel.com/legal/privacy-notice" target="_blank">A Vercel adatvédelmi tájékoztatója</a>.</li>
             <li><strong>Kliens oldali könyvtárak (CDN):</strong> Az alkalmazás a megjelenítéshez külső könyvtárakat tölt be tartalomkézbesítő hálózatokról (CDN): Chart.js és canvas-confetti (jsDelivr), html2canvas (Cloudflare cdnjs), SheetJS/xlsx (SheetJS CDN). Maguk a könyvtárak az adatokat helyben, a felhasználó eszközén dolgozzák fel, és nem küldik külső szerverre; a betöltésükkor azonban a CDN szolgáltató – technikai szükségszerűségből – megkapja a felhasználó IP-címét. A könyvtárak rögzített verziójúak és integritás-ellenőrzéssel (SRI) védettek.</li>
             <li><strong>Betűtípus:</strong> A "Figtree" és a "Gabarito" betűtípust az alkalmazás a saját szerveréről (önhosztolva) szolgálja ki, így annak betöltése nem továbbít adatot harmadik fél (pl. Google Fonts) felé.</li>
         </ul>
 
         <h3>6.1. Adattovábbítás az Európai Unión kívülre</h3>
-        <p>A fent megnevezett egyes adatfeldolgozók (különösen a Google LLC és a Vercel Inc.) az Egyesült Államokban, azaz az Európai Gazdasági Térségen (EGT) kívüli harmadik országban is kezelhetnek adatokat. Az ilyen adattovábbítás minden esetben a GDPR V. fejezete szerinti megfelelő garanciák mellett történik, így különösen az Európai Bizottság által elfogadott Általános Szerződési Feltételek (Standard Contractual Clauses, SCC), illetve – ahol az adott szolgáltató tanúsított – az EU–USA Adatvédelmi Keret (EU–U.S. Data Privacy Framework) alapján. Az alkalmazott garanciák másolata, illetve további tájékoztatás az 1. pontban megadott e-mail címen kérhető.</p>
+        <p>A fent megnevezett egyes adatfeldolgozók (különösen a Google LLC és a Vercel Inc.) az Egyesült Államokban, azaz az Európai Gazdasági Térségen (EGT) kívüli harmadik országban is kezelhetnek adatokat. Az adattovábbítás alapja a szolgáltató által a saját feltételeiben vállalt garancia: az Európai Bizottság által elfogadott Általános Szerződési Feltételek (Standard Contractual Clauses, SCC), illetve – ahol az adott szolgáltató tanúsított – az EU–USA Adatvédelmi Keret (EU–U.S. Data Privacy Framework). Az, hogy pontosan melyik garancia érvényes, az igénybe vett szolgáltatási csomagtól is függhet. Erről az 1. pontban megadott e-mail címen kérhet tájékoztatást.</p>
 
         <h2>7. Az Ön Jogai és Fiók Törlése</h2>
-        <p>Ön bármikor kérheti adatai törlését, módosítását, vagy letöltheti azokat Excel/JSON formátumban az "Export" funkcióval.</p>
+        <p>Ön bármikor kérheti adatai törlését, módosítását. Az értékeléseit az "Export" funkcióval Excel vagy JSON formátumban letöltheti (a JSON a korábbi változatokat is tartalmazza), a többi adatának másolatát e-mailben kérheti.</p>
         
         <h3>Automatikus Fióktörlés ("Végzetes Zóna")</h3>
-        <p>Az alkalmazás "Fiókom" menüpontjában található törlés gomb segítségével Ön önállóan, azonnali hatállyal törölheti teljes profilját. <strong>Figyelem: Ez a művelet végleges és nem visszavonható!</strong></p>
+        <p>Az alkalmazás "Fiókom" menüpontjában található törlés gomb segítségével Ön önállóan, azonnali hatállyal törölheti teljes profilját. <strong>Figyelem: Ez a művelet végleges és nem visszavonható!</strong> Ha a fiókja ki van tiltva, és ezért nem tud belépni, a törlést és az adatai kiadását e-mailben kérheti.</p>
         <p>A törlés eltávolítja a rendszerből:</p>
         <ul>
             <li>A regisztrációs adatait (beleértve a 2FA kulcsokat, a helyreállító kódot és a Google fiók kapcsolatot).</li>
-            <li>Az összes rögzített sör- és italértékelését, valamint a fogyasztásnaplóját.</li>
+            <li>Az összes rögzített sör- és italértékelését a korábbi változataikkal együtt, valamint a fogyasztásnaplóját.</li>
             <li>A beküldött ötleteit és ajánlásait, valamint az Ön által leadott szavazatokat.</li>
             <li>A közösségben megosztott tesztjeit, a barátságait és barátjelöléseit, a leadott koccintásait, valamint az értesítéseit.</li>
             <li>A megszerzett eredményeit és rangjait.</li>
@@ -335,7 +391,16 @@
         </ul>
 
         <h2>8. Az Ön jogai gyakorlása és Jogorvoslat</h2>
-        <p>Ön bármikor kérheti a személyes adataihoz való hozzáférést, azok helyesbítését, törlését, kezelésük korlátozását, illetve tiltakozhat az adatkezelés ellen. Kérelmét az 1. pontban megadott e-mail címen jelezheti; a kérelmeket indokolatlan késedelem nélkül, a jogszabályban előírt határidőn belül teljesítjük.</p>
+        <p>Önt az alábbi jogok illetik meg:</p>
+        <ul>
+            <li><strong>Hozzáférés:</strong> megtudhatja, milyen adatait kezeljük, és másolatot kérhet róluk.</li>
+            <li><strong>Helyesbítés:</strong> kérheti a pontatlan adatok javítását.</li>
+            <li><strong>Törlés és korlátozás:</strong> kérheti az adatai törlését vagy azt, hogy átmenetileg ne használjuk őket.</li>
+            <li><strong>Adathordozhatóság:</strong> az Ön által megadott adatokat géppel olvasható formátumban (például JSON) megkaphatja, és átadhatja másik szolgáltatónak.</li>
+            <li><strong>Tiltakozás:</strong> tiltakozhat a jogos érdeken alapuló adatkezelés ellen.</li>
+            <li><strong>A hozzájárulás visszavonása:</strong> a publikus profilt és a megosztásait bármikor kikapcsolhatja vagy törölheti. A visszavonás nem érinti a korábbi adatkezelés jogszerűségét.</li>
+        </ul>
+        <p>Kérelmét az 1. pontban megadott e-mail címen jelezheti, lehetőleg a fiókjához tartozó címről, hogy azonosítani tudjuk. A kérelmek teljesítése ingyenes. Indokolatlan késedelem nélkül, legkésőbb <strong>egy hónapon belül</strong> válaszolunk; összetett kérelemnél ez további két hónappal meghosszabbítható, erről az első hónapban értesítjük.</p>
         <p>Amennyiben úgy ítéli meg, hogy adatkezelésünk jogszabályt sért, panaszt tehet a Nemzeti Adatvédelmi és Információszabadság Hatóságnál (NAIH):</p>
         <ul>
             <li><strong>Cím:</strong> 1055 Budapest, Falk Miksa utca 9-11.</li>
